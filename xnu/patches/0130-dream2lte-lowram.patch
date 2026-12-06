@@ -1,8 +1,8 @@
 diff --git a/bsd/dev/a5xelte_touch.c b/bsd/dev/a5xelte_touch.c
-index 1395900..a8ef540 100644
+index 1395900..e56a292 100644
 --- a/bsd/dev/a5xelte_touch.c
 +++ b/bsd/dev/a5xelte_touch.c
-@@ -1128,12 +1128,33 @@ sweet_panic_twrp(void)
+@@ -1128,12 +1128,37 @@ sweet_panic_twrp(void)
  	}
  }
  
@@ -10,6 +10,8 @@ index 1395900..a8ef540 100644
 +extern uint32_t vm_page_pages;
 +extern unsigned int sweet_lowram_count;
 +extern uint64_t sweet_lowram_bytes;
++extern uint32_t sweet_lowram_why;
++extern uint64_t sweet_lowram_seen[3];
 +
 +static void
 +s8mem(void)
@@ -18,6 +20,8 @@ index 1395900..a8ef540 100644
 +	    max_mem >> 20, vm_page_pages, ((uint64_t)vm_page_pages * PAGE_SIZE) >> 20,
 +	    vm_page_free_count, ((uint64_t)vm_page_free_count * PAGE_SIZE) >> 20,
 +	    sweet_lowram_count, sweet_lowram_bytes >> 20);
++	printf("S8 MEM: lowram why %u, table magic %#llx count %llu first %#llx\n",
++	    sweet_lowram_why, sweet_lowram_seen[0], sweet_lowram_seen[1], sweet_lowram_seen[2]);
 +}
 +
  static void
@@ -136,10 +140,10 @@ index 2883f63..919b0bd 100644
  }
  
 diff --git a/osfmk/arm64/arm_vm_init.c b/osfmk/arm64/arm_vm_init.c
-index 57e6096..0bd8dd9 100644
+index 57e6096..f4093e6 100644
 --- a/osfmk/arm64/arm_vm_init.c
 +++ b/osfmk/arm64/arm_vm_init.c
-@@ -345,6 +345,89 @@ SECURITY_READ_ONLY_LATE(unsigned long)   real_phys_size;
+@@ -345,6 +345,99 @@ SECURITY_READ_ONLY_LATE(unsigned long)   real_phys_size;
  SECURITY_READ_ONLY_LATE(vm_map_address_t) physmap_base = (vm_map_address_t)0;
  SECURITY_READ_ONLY_LATE(vm_map_address_t) physmap_end = (vm_map_address_t)0;
  
@@ -160,6 +164,9 @@ index 57e6096..0bd8dd9 100644
 +SECURITY_READ_ONLY_LATE(pmap_paddr_t) sweet_lowram_end[SWEET_LOWRAM_MAX];
 +SECURITY_READ_ONLY_LATE(unsigned int) sweet_lowram_count;
 +SECURITY_READ_ONLY_LATE(uint64_t) sweet_lowram_bytes;
++/* what sweet_lowram_read() saw, for the log (S8 MEM, bsd/dev/a5xelte_touch.c) */
++SECURITY_READ_ONLY_LATE(uint32_t) sweet_lowram_why;     /* 0 not run, 1 no boot-arg, 2 no table, 3 overlap, 4 used */
++SECURITY_READ_ONLY_LATE(uint64_t) sweet_lowram_seen[3]; /* magic, count, first base */
 +
 +static uint64_t
 +sweet_lowram_read(boot_args *args)
@@ -168,9 +175,14 @@ index 57e6096..0bd8dd9 100644
 +	uint32_t on = 0, n;
 +	uint64_t span = 0;
 +
++	sweet_lowram_why = 1;
 +	if (!PE_parse_boot_argn("lowram", &on, sizeof(on)) || on == 0) {
 +		return 0;
 +	}
++	memcpy(&sweet_lowram_seen[0], t->magic, 8);
++	sweet_lowram_seen[1] = t->count;
++	sweet_lowram_seen[2] = t->r[0].base;
++	sweet_lowram_why = 2;
 +	if (memcmp(t->magic, "LOWRAM01", 8) != 0 || t->count == 0 || t->count > SWEET_LOWRAM_MAX) {
 +		kprintf("SWEET LOWRAM: no table from the loader\n");
 +		return 0;
@@ -196,6 +208,7 @@ index 57e6096..0bd8dd9 100644
 +	for (uint32_t i = 1; i < n; i++) {
 +		if (sweet_lowram_base[i] < sweet_lowram_end[i - 1]) {
 +			kprintf("SWEET LOWRAM: overlapping ranges: not used\n");
++			sweet_lowram_why = 3;
 +			return 0;
 +		}
 +	}
@@ -205,6 +218,7 @@ index 57e6096..0bd8dd9 100644
 +		kprintf("SWEET LOWRAM: %#llx-%#llx\n", sweet_lowram_base[i], sweet_lowram_end[i]);
 +	}
 +	sweet_lowram_count = n;
++	sweet_lowram_why = 4;
 +	kprintf("SWEET LOWRAM: %u ranges, %llu MiB more RAM\n", n, sweet_lowram_bytes >> 20);
 +	return span;
 +}
@@ -229,7 +243,7 @@ index 57e6096..0bd8dd9 100644
  /*
   * Bounds of the kernelcache; used for accounting.
   */
-@@ -1602,6 +1685,13 @@ arm_vm_physmap_init(boot_args *args)
+@@ -1602,6 +1695,13 @@ arm_vm_physmap_init(boot_args *args)
  
  	arm_vm_physmap_slide(temp_ptov_table, (args->topOfKernelData - gPhysBase + gVirtBase),
  	    real_avail_end - args->topOfKernelData, AP_RWNA, ARM64_GRANULE_ALLOW_BLOCK | ARM64_GRANULE_ALLOW_HINT); // rest of physmem
@@ -243,7 +257,7 @@ index 57e6096..0bd8dd9 100644
  
  	assert((temp_ptov_table[ptov_index - 1].va + temp_ptov_table[ptov_index - 1].len) <= physmap_end);
  
-@@ -1971,6 +2061,17 @@ arm_vm_init(uint64_t memory_size, boot_args * args)
+@@ -1971,6 +2071,17 @@ arm_vm_init(uint64_t memory_size, boot_args * args)
  		panic("BOOTSTRAP_TABLE_SIZE too small for memory config");
  	}
  #endif
@@ -261,7 +275,7 @@ index 57e6096..0bd8dd9 100644
  
  	/*
  	 *  TTBR0 L1, TTBR0 L2 - 1:1 bootstrap mapping.
-@@ -2258,6 +2359,13 @@ arm_vm_init(uint64_t memory_size, boot_args * args)
+@@ -2258,6 +2369,13 @@ arm_vm_init(uint64_t memory_size, boot_args * args)
  
  	sane_size = mem_size - (avail_start - gPhysBase);
  	max_mem = mem_size;

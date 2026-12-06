@@ -62,6 +62,9 @@ SECURITY_READ_ONLY_LATE(pmap_paddr_t) sweet_lowram_base[SWEET_LOWRAM_MAX];
 SECURITY_READ_ONLY_LATE(pmap_paddr_t) sweet_lowram_end[SWEET_LOWRAM_MAX];
 SECURITY_READ_ONLY_LATE(unsigned int) sweet_lowram_count;
 SECURITY_READ_ONLY_LATE(uint64_t) sweet_lowram_bytes;
+/* what sweet_lowram_read() saw, for the log (S8 MEM, bsd/dev/a5xelte_touch.c) */
+SECURITY_READ_ONLY_LATE(uint32_t) sweet_lowram_why;     /* 0 not run, 1 no boot-arg, 2 no table, 3 overlap, 4 used */
+SECURITY_READ_ONLY_LATE(uint64_t) sweet_lowram_seen[3]; /* magic, count, first base */
 
 static uint64_t
 sweet_lowram_read(boot_args *args)
@@ -70,9 +73,14 @@ sweet_lowram_read(boot_args *args)
 	uint32_t on = 0, n;
 	uint64_t span = 0;
 
+	sweet_lowram_why = 1;
 	if (!PE_parse_boot_argn("lowram", &on, sizeof(on)) || on == 0) {
 		return 0;
 	}
+	memcpy(&sweet_lowram_seen[0], t->magic, 8);
+	sweet_lowram_seen[1] = t->count;
+	sweet_lowram_seen[2] = t->r[0].base;
+	sweet_lowram_why = 2;
 	if (memcmp(t->magic, "LOWRAM01", 8) != 0 || t->count == 0 || t->count > SWEET_LOWRAM_MAX) {
 		kprintf("SWEET LOWRAM: no table from the loader\n");
 		return 0;
@@ -98,6 +106,7 @@ sweet_lowram_read(boot_args *args)
 	for (uint32_t i = 1; i < n; i++) {
 		if (sweet_lowram_base[i] < sweet_lowram_end[i - 1]) {
 			kprintf("SWEET LOWRAM: overlapping ranges: not used\n");
+			sweet_lowram_why = 3;
 			return 0;
 		}
 	}
@@ -107,6 +116,7 @@ sweet_lowram_read(boot_args *args)
 		kprintf("SWEET LOWRAM: %#llx-%#llx\n", sweet_lowram_base[i], sweet_lowram_end[i]);
 	}
 	sweet_lowram_count = n;
+	sweet_lowram_why = 4;
 	kprintf("SWEET LOWRAM: %u ranges, %llu MiB more RAM\n", n, sweet_lowram_bytes >> 20);
 	return span;
 }
@@ -254,6 +264,8 @@ edit('bsd/dev/a5xelte_touch.c', [
      'extern uint32_t vm_page_pages;\n'
      'extern unsigned int sweet_lowram_count;\n'
      'extern uint64_t sweet_lowram_bytes;\n'
+     'extern uint32_t sweet_lowram_why;\n'
+     'extern uint64_t sweet_lowram_seen[3];\n'
      '\n'
      'static void\n'
      's8mem(void)\n'
@@ -262,6 +274,8 @@ edit('bsd/dev/a5xelte_touch.c', [
      '\t    max_mem >> 20, vm_page_pages, ((uint64_t)vm_page_pages * PAGE_SIZE) >> 20,\n'
      '\t    vm_page_free_count, ((uint64_t)vm_page_free_count * PAGE_SIZE) >> 20,\n'
      '\t    sweet_lowram_count, sweet_lowram_bytes >> 20);\n'
+     '\tprintf("S8 MEM: lowram why %u, table magic %#llx count %llu first %#llx\\n",\n'
+     '\t    sweet_lowram_why, sweet_lowram_seen[0], sweet_lowram_seen[1], sweet_lowram_seen[2]);\n'
      '}\n'
      '\n'
      'static void\n'
