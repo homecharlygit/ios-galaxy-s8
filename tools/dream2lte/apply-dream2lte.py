@@ -418,6 +418,18 @@ edit('osfmk/vm/vm_compressor.c', [
      '\t\tif (max_mem <= (4ULL * 1024ULL * 1024ULL * 1024ULL)) {\n', 1),
 ])
 
+# ---- the commpage's text at a whole software page ----
+# On this kernel a software page is 16 KiB over 4 KiB hardware pages
+# (PAGE_RATIO 4), and pmap_enter writes 4 PTEs from a 32-byte-aligned PTE.
+# The commpage text's random leaf index (0-511) was 16K-aligned 1 time in 4:
+# write_pte_fast panicked "PTE write is unaligned" in pmap_create_commpages
+# (boots s8p-t9/t10, 2 GiB: indices 193 and 189). 512 MiB boots drew a
+# lucky number. A no-op where PAGE_RATIO is 1.
+edit('osfmk/arm/pmap/pmap.c', [
+    ('\t\tint text_leaf_index = random() % num_ptes;\n',
+     '\t\tint text_leaf_index = (random() % num_ptes) & ~(PAGE_RATIO - 1);\n', 1),
+])
+
 # ---- a panic with twrp_next=1 resets into TWRP (sweet_panic_twrp above) ----
 edit('osfmk/kern/debug.c', [
     ('#include <pexpert/device_tree.h>\n',

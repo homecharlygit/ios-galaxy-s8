@@ -360,6 +360,19 @@ index 0535b28..699cd19 100644
  #else
  /* bsd/dev/sweet_spmi.c */
  extern "C" int sweet_spmi_init(void);
+diff --git a/osfmk/arm/pmap/pmap.c b/osfmk/arm/pmap/pmap.c
+index 00568d3..96c0341 100644
+--- a/osfmk/arm/pmap/pmap.c
++++ b/osfmk/arm/pmap/pmap.c
+@@ -10891,7 +10891,7 @@ pmap_create_commpages(vm_map_address_t *kernel_data_addr, vm_map_address_t *kern
+ 	vm_map_address_t commpage_text_va = 0;
+ 
+ 	do {
+-		int text_leaf_index = random() % num_ptes;
++		int text_leaf_index = (random() % num_ptes) & ~(PAGE_RATIO - 1);
+ 
+ 		// Generate a VA for the commpage text with the same root and twig index as data
+ 		// comm page, but with new leaf index we've just generated.
 diff --git a/osfmk/kern/debug.c b/osfmk/kern/debug.c
 index 437adb1..f34b6a3 100644
 --- a/osfmk/kern/debug.c
