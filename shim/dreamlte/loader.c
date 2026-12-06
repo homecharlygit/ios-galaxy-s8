@@ -61,6 +61,9 @@ struct prz {
 	uint8_t data[];
 };
 #define RAMOOPS_PMSG		0x92180000UL	/* after dump, console, ftrace */
+/* S-Boot's reboot reason (dream2lte-mainline's reboot-mode node): PMU INFORM3. */
+#define PMU_INFORM3		0x1648080cUL
+#define REBOOT_RECOVERY		0x12345674U
 #define DREAM2_PMSG		0x92004000UL	/* S8+ TWRP: after one 16 KiB dump zone */
 #define DREAM2_PMSG_SIZE	0x4000UL
 static volatile struct prz *const prz = (volatile struct prz *)RAMOOPS_CONSOLE;
@@ -473,6 +476,13 @@ uint64_t dl_main(uintptr_t dtb, uint64_t el, uint64_t sctlr)
 		out(c);
 	}
 	out("\n");
+	/* twrp_next=1: the next warm reset (a forced one after a hang too, or
+	 * the kernel's twrp_after=) starts TWRP instead of this BOOT. */
+	if (find_text((uintptr_t)p->cmdline, BOOT_LINE_LENGTH, "twrp_next=1")) {
+		*(volatile uint32_t *)PMU_INFORM3 = REBOOT_RECOVERY;
+		kv("INFORM3 (next reset -> TWRP)", *(volatile uint32_t *)PMU_INFORM3);
+		out("\n");
+	}
 	ufs_probe(kv, out, UFS_PROBE_DMA);
 	rtc_bootarg(ba, pmic_init(kv, out));
 	if (dream2)

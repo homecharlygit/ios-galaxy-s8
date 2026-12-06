@@ -18,6 +18,7 @@ github.com/proshiv85-byte/dream2lte-mainline:
     zone, 16 KiB pmsg at 0x92004000), not the S8 TWRP's 2 MiB. The kernel's
     console copy goes to that pmsg zone as a ring (its last 16 KiB).
   - battery: 3500 mAh (the S8: 3000).
+Also, for both phones: boot-arg twrp_after=N reboots into TWRP after N s.
 Every replacement asserts its expected match count.
 Usage: apply-dream2lte.py XNU_TREE
 """
@@ -255,9 +256,63 @@ fts8_start(void)
 }
 '''
 
+# ---- test loop: back to TWRP after twrp_after= seconds ----
+TWRP = r'''
+/*
+ * Boot-arg twrp_after=N: N seconds after this point the phone reboots into
+ * TWRP, so test boots end where their logs can be read, with no buttons.
+ * S-Boot reads the reboot reason from PMU INFORM3 (0x1648080c; recovery
+ * 0x12345674) and the reset is PMU SWRESET (0x16480400 bit 0), as in
+ * dream2lte-mainline's reboot-mode and syscon-reboot nodes. The on-disk log
+ * (sweet_ufs.c) is flushed every ufslogsecs (10 s): 12 s are left for it.
+ */
+#define S8_PMU_PA               0x16480000u
+#define S8_PMU_INFORM3          0x080cu
+#define S8_PMU_SWRESET          0x0400u
+#define S8_REBOOT_RECOVERY      0x12345674u
+
+static uint32_t s8twrp_secs;
+
+static void
+s8twrp_thread(void *arg, wait_result_t result)
+{
+	(void)arg;
+	(void)result;
+	delay_for_interval(s8twrp_secs, NSEC_PER_SEC);
+	printf("S8 TWRP: %u s are over: rebooting into TWRP in 12 s\n", s8twrp_secs);
+	delay_for_interval(12, NSEC_PER_SEC);
+	vm_offset_t pmu = ml_io_map(S8_PMU_PA, 0x1000);
+	if (pmu) {
+		*(volatile uint32_t *)(pmu + S8_PMU_INFORM3) = S8_REBOOT_RECOVERY;
+		__builtin_arm_dsb(0xf);
+		*(volatile uint32_t *)(pmu + S8_PMU_SWRESET) = 1;
+		__builtin_arm_dsb(0xf);
+	}
+	for (;;) {
+		delay_for_interval(1, NSEC_PER_SEC);
+	}
+}
+
+static void
+s8twrp_start(void)
+{
+	thread_t thread;
+	if (!PE_parse_boot_argn("twrp_after", &s8twrp_secs, sizeof(s8twrp_secs)) || s8twrp_secs == 0) {
+		return;
+	}
+	printf("S8 TWRP: back to TWRP in %u s (twrp_after)\n", s8twrp_secs);
+	if (kernel_thread_start(s8twrp_thread, NULL, &thread) == KERN_SUCCESS) {
+		thread_deallocate(thread);
+	}
+}
+'''
+
 edit('bsd/dev/a5xelte_touch.c', [
     ('static void\ndreamlte_touch_start(void)\n{\n',
-     FTS8.lstrip('\n') + '\nstatic void\ndreamlte_touch_start(void)\n{\n', 1),
+     FTS8.lstrip('\n') + TWRP + '\nstatic void\ndreamlte_touch_start(void)\n{\n', 1),
+    ('\t(void)PE_parse_boot_argn("s8touch", &enabled, sizeof(enabled));\n',
+     '\ts8twrp_start();\n'
+     '\t(void)PE_parse_boot_argn("s8touch", &enabled, sizeof(enabled));\n', 1),
     ('\ts8i2c_reset(s8ts_i2c);\n'
      '\tif (!s8ts_cmd_read(0x55, b, 1) || b[0] != 0x20) {     /* BOOT_STATUS */\n',
      '\ts8i2c_reset(s8ts_i2c);\n'
