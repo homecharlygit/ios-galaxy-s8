@@ -284,7 +284,7 @@ index 0535b28..699cd19 100644
  /* bsd/dev/sweet_spmi.c */
  extern "C" int sweet_spmi_init(void);
 diff --git a/pexpert/arm/pe_serial.c b/pexpert/arm/pe_serial.c
-index 1966bdd..7b4117e 100644
+index 9530f4d..5656804 100644
 --- a/pexpert/arm/pe_serial.c
 +++ b/pexpert/arm/pe_serial.c
 @@ -730,7 +730,14 @@ static uint32_t fbcon_cols, fbcon_rows, fbcon_col, fbcon_row;

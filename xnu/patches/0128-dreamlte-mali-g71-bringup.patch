@@ -13,10 +13,10 @@ index 851addd..4644778 100644
  bsd/dev/sweet_touch.c			standard
 diff --git a/bsd/dev/sweet_acpm.c b/bsd/dev/sweet_acpm.c
 new file mode 100644
-index 0000000..9df07cd
+index 0000000..252613c
 --- /dev/null
 +++ b/bsd/dev/sweet_acpm.c
-@@ -0,0 +1,353 @@
+@@ -0,0 +1,370 @@
 +/*
 + * Exynos 8895 (dreamlte/S8): the always-on power management core (APM) and its ACPM firmware, asked from the kernel.
 + * This is how the GPU driver (sweet_mali.c) reaches the PMIC's BUCK6 (vdd_g3d) to raise the G3D rail before the GPU
@@ -44,6 +44,7 @@ index 0000000..9df07cd
 + * Status: the PMIC command words match upstream Linux's exynos-acpm-pmic.c (type [11:8] = 1, the S2MPS17's block;
 + * reg [7:0]; function [7:0] of the second word, 0 read, 1 write; value [15:8]; return [31:24]). Not yet run on a phone.
 + */
++#include <stdarg.h>
 +#include <kern/clock.h>
 +#include <kern/locks.h>
 +#include <libkern/libkern.h>
@@ -57,6 +58,22 @@ index 0000000..9df07cd
 +
 +extern vm_offset_t ml_io_map(vm_offset_t phys_addr, vm_size_t size);
 +extern void delay(int usec);
++
++/* printf, and the same line straight into the pmsg ring (pe_serial.c): kept if the SoC hangs right after. */
++extern void sweet_klog_line(const char *s);
++static void say(const char *format, ...) __printflike(1, 2);
++static void
++say(const char *format, ...)
++{
++	char line[320];
++	va_list ap;
++
++	va_start(ap, format);
++	vsnprintf(line, sizeof(line), format, ap);
++	va_end(ap);
++	printf("%s", line);
++	sweet_klog_line(line);
++}
 +
 +#define MBOX_PA         0x16440000UL    /* dreamlte's "AP2APM MAILBOX" */
 +#define MBOX_INTGR0     0x08
@@ -172,15 +189,15 @@ index 0000000..9df07cd
 +	mbox = ml_io_map(MBOX_PA, 0x1000);
 +	sram = ml_io_map(SRAM_PA, SRAM_SIZE);   /* the whole SRAM (see the header) */
 +	if (mbox == 0 || sram == 0) {
-+		printf("SWEET ACPM: cannot map the mailbox (%#lx) or the APM's SRAM (%#lx)\n", MBOX_PA, SRAM_PA);
++		say("SWEET ACPM: cannot map the mailbox (%#lx) or the APM's SRAM (%#lx)\n", MBOX_PA, SRAM_PA);
 +		return false;
 +	}
 +	table = srd(INITDATA + ID_CHANNELS);
 +	count = srd(INITDATA + ID_NCHANNELS);
-+	printf("SWEET ACPM: table at SRAM +%#x: %u plugins at +%#x, %u channels at +%#x\n", INITDATA,
++	say("SWEET ACPM: table at SRAM +%#x: %u plugins at +%#x, %u channels at +%#x\n", INITDATA,
 +	    srd(INITDATA + ID_NPLUGINS), srd(INITDATA + ID_PLUGINS), count, table);
 +	if (count == 0 || count > 64 || !sram_ok(table, count * CH_SIZE)) {
-+		printf("SWEET ACPM: the channel table is not where it may be read: not used\n");
++		say("SWEET ACPM: the channel table is not where it may be read: not used\n");
 +		return false;
 +	}
 +	for (uint32_t i = 0; i < count; i++) {
@@ -207,7 +224,7 @@ index 0000000..9df07cd
 +			    sram_ok(n.in_front, 4) && sram_ok(n.out_rear, 4) && sram_ok(n.out_front, 4) &&
 +			    sram_ok(n.in_base, n.len * n.elem) && sram_ok(n.out_base, n.len * n.elem);
 +		}
-+		printf("SWEET ACPM: channel %u: queue length %u, element %u bytes, %s\n", id, n.len, n.elem,
++		say("SWEET ACPM: channel %u: queue length %u, element %u bytes, %s\n", id, n.len, n.elem,
 +		    n.usable ? "usable" : "NOT usable");
 +		if (!n.usable) {
 +			continue;
@@ -218,7 +235,7 @@ index 0000000..9df07cd
 +			drain(c, id);
 +		}
 +	}
-+	printf("SWEET ACPM: the PMIC's channel (%u) %s\n", SWEET_ACPM_CH_PMIC,
++	say("SWEET ACPM: the PMIC's channel (%u) %s\n", SWEET_ACPM_CH_PMIC,
 +	    channels[SWEET_ACPM_CH_PMIC].usable ? "usable" : "NOT usable");
 +	return channels[SWEET_ACPM_CH_PMIC].usable;
 +}
@@ -372,10 +389,10 @@ index 0000000..9df07cd
 +#endif /* DREAMLTE */
 diff --git a/bsd/dev/sweet_mali.c b/bsd/dev/sweet_mali.c
 new file mode 100644
-index 0000000..7a761ce
+index 0000000..d4a51ff
 --- /dev/null
 +++ b/bsd/dev/sweet_mali.c
-@@ -0,0 +1,658 @@
+@@ -0,0 +1,675 @@
 +/*
 + * The GPU of the Galaxy S8 and S8+ (dreamlte, dream2lte; Exynos 8895), a Mali-G71 MP20, brought up from the kernel step
 + * by step. Only with boot-arg mali=N: every address below belongs to these phones, and nothing is touched without it.
@@ -457,6 +474,7 @@ index 0000000..7a761ce
 + * source and from the 9810 port's own hardware testing; the two specifically flagged as ASSUMED (PLL_CON2_PLL_G3D,
 + * DIV_CLK_G3D_BUSD) and the missing DTZPC address have not themselves been tested on this phone.
 + */
++#include <stdarg.h>
 +#include <kern/clock.h>
 +#include <kern/locks.h>
 +#include <libkern/libkern.h>
@@ -475,6 +493,22 @@ index 0000000..7a761ce
 +extern int sweet_acpm_pmic_write(uint32_t reg, uint8_t value);
 +extern uint64_t kvtophys(vm_offset_t va);
 +extern void FlushPoC_DcacheRegion(vm_offset_t va, unsigned length);
++
++/* printf, and the same line straight into the pmsg ring (pe_serial.c): kept if the SoC hangs right after. */
++extern void sweet_klog_line(const char *s);
++static void say(const char *format, ...) __printflike(1, 2);
++static void
++say(const char *format, ...)
++{
++	char line[320];
++	va_list ap;
++
++	va_start(ap, format);
++	vsnprintf(line, sizeof(line), format, ap);
++	va_end(ap);
++	printf("%s", line);
++	sweet_klog_line(line);
++}
 +
 +#define PMU_PHYS                0x16480000UL     /* PMU_ALIVE: the same block SweetCPU.cpp maps for the CPU cores */
 +#define PMU_SIZE                0x10000
@@ -633,7 +667,7 @@ index 0000000..7a761ce
 +	wr(mali, GPU_INT_CLEAR, IRQ_RESET_COMPLETED);
 +	wr(mali, GPU_CMD, GPU_CMD_SOFT_RESET);
 +	if (!wait_for(mali, GPU_INT_RAWSTAT, IRQ_RESET_COMPLETED, IRQ_RESET_COMPLETED, RESET_WAIT_US)) {
-+		printf("SWEET MALI: the soft reset did not finish (GPU_INT_RAWSTAT %#x): a hard reset\n",
++		say("SWEET MALI: the soft reset did not finish (GPU_INT_RAWSTAT %#x): a hard reset\n",
 +		    rd(mali, GPU_INT_RAWSTAT));
 +		wr(mali, GPU_CMD, GPU_CMD_HARD_RESET);
 +		if (!wait_for(mali, GPU_INT_RAWSTAT, IRQ_RESET_COMPLETED, IRQ_RESET_COMPLETED, RESET_WAIT_US)) {
@@ -681,10 +715,10 @@ index 0000000..7a761ce
 +		error = sweet_acpm_pmic_read(B6OUT1, &vsel);
 +	}
 +	if (error != 0) {
-+		printf("SWEET MALI: ACPM: BUCK6 (vdd_g3d) %s: NOT READ, error %d\n", when, error);
++		say("SWEET MALI: ACPM: BUCK6 (vdd_g3d) %s: NOT READ, error %d\n", when, error);
 +		return false;
 +	}
-+	printf("SWEET MALI: ACPM: BUCK6 (vdd_g3d) %s: B6CTRL %#x ([7:6] = %u), B6OUT1 %#x = %u mV\n", when, ctrl,
++	say("SWEET MALI: ACPM: BUCK6 (vdd_g3d) %s: B6CTRL %#x ([7:6] = %u), B6OUT1 %#x = %u mV\n", when, ctrl,
 +	    (ctrl >> 6) & 3, vsel, 300 + vsel * 25 / 4);
 +	*out = vsel;
 +	return true;
@@ -708,7 +742,7 @@ index 0000000..7a761ce
 +			pause_us(RAIL_SETTLE_US);
 +			return true;
 +		}
-+		printf("SWEET MALI: ACPM: B6OUT1 = %#x, attempt %d of %d: %s %#x\n", vsel, attempt, RAIL_TRIES,
++		say("SWEET MALI: ACPM: B6OUT1 = %#x, attempt %d of %d: %s %#x\n", vsel, attempt, RAIL_TRIES,
 +		    error ? "error" : "it reads", error ? (unsigned)error : now);
 +		delay_for_interval(100, NSEC_PER_MSEC);
 +	}
@@ -723,7 +757,7 @@ index 0000000..7a761ce
 +	uint32_t m = (con0 >> 16) & 0x3ff, p = (con0 >> 8) & 0x3f, s = con0 & 7;
 +	uint64_t khz = p ? 26000ull * m / ((uint64_t)p << s) : 0;
 +
-+	printf("SWEET MALI: CMU_G3D %s: +0x100 %#x, PLL_CON0 %#x (M %u P %u S %u: %llu MHz, %s%s), PLL_CON2 %#x, "
++	say("SWEET MALI: CMU_G3D %s: +0x100 %#x, PLL_CON0 %#x (M %u P %u S %u: %llu MHz, %s%s), PLL_CON2 %#x, "
 +	    "MUX_CLK_G3D_BUSD %#x, DIV_CLK_G3D_BUSP %#x\n", when, rd(cmu_g3d, MUX_G3D_USER), con0, m, p, s, khz / 1000,
 +	    (con0 & PLL_ENABLE) ? "enabled" : "NOT enabled", (con0 & PLL_STABLE) ? ", stable" : "", rd(cmu_g3d, PLL_CON2),
 +	    rd(cmu_g3d, MUX_CLK_G3D_BUSD), rd(cmu_g3d, DIV_CLK_G3D_BUSP));
@@ -736,33 +770,33 @@ index 0000000..7a761ce
 +{
 +	uint32_t status;
 +
-+	printf("SWEET MALI: 1: mapping the PMU (%#lx), CMU_G3D (%#lx) and the GPU (%#lx); nothing is written in this step\n",
++	say("SWEET MALI: 1: mapping the PMU (%#lx), CMU_G3D (%#lx) and the GPU (%#lx); nothing is written in this step\n",
 +	    PMU_PHYS, CMU_G3D_PHYS, MALI_PHYS);
 +	pmu = ml_io_map(PMU_PHYS, PMU_SIZE);
 +	cmu_g3d = ml_io_map(CMU_G3D_PHYS, CMU_G3D_SIZE);
 +	mali = ml_io_map(MALI_PHYS, MALI_SIZE);
 +	if (pmu == 0 || cmu_g3d == 0 || mali == 0) {
-+		printf("SWEET MALI: 1: cannot map them\n");
++		say("SWEET MALI: 1: cannot map them\n");
 +		return false;
 +	}
 +	status = rd(pmu, PMU_G3D_STATUS);
-+	printf("SWEET MALI: 1: G3D configuration %#x, status %#x: the domain is %s\n", rd(pmu, PMU_G3D_CONFIGURATION),
++	say("SWEET MALI: 1: G3D configuration %#x, status %#x: the domain is %s\n", rd(pmu, PMU_G3D_CONFIGURATION),
 +	    status, (status & G3D_ON) == G3D_ON ? "on" : (status & G3D_ON) == 0 ? "off" : "NEITHER ON NOR OFF");
 +	if ((status & G3D_ON) == G3D_ON) {
 +		pll_say("as found");
 +		for (uint32_t at = 0; at < 0x200; at += 4) {   /* where the G3D's clock comes from: what is set */
 +			if (rd(cmu_g3d, at) != 0) {
-+				printf("SWEET MALI: 1: CMU_G3D +%#x = %#x\n", at, rd(cmu_g3d, at));
++				say("SWEET MALI: 1: CMU_G3D +%#x = %#x\n", at, rd(cmu_g3d, at));
 +			}
 +		}
 +	} else {
-+		printf("SWEET MALI: 1: CMU_G3D not read while the domain is off (it may be inside it)\n");
++		say("SWEET MALI: 1: CMU_G3D not read while the domain is off (it may be inside it)\n");
 +	}
-+	printf("SWEET MALI: 1: the GPU's own registers are not read before step 2 has raised its supply\n");
++	say("SWEET MALI: 1: the GPU's own registers are not read before step 2 has raised its supply\n");
 +	if (mali_acpm && (acpm_ok = sweet_acpm_init())) {
 +		b6out_known = rail_read("as found", &b6out_found);
 +	} else if (mali_acpm) {
-+		printf("SWEET MALI: 1: no ACPM: the rail cannot be raised, and step 2 will stop there\n");
++		say("SWEET MALI: 1: no ACPM: the rail cannot be raised, and step 2 will stop there\n");
 +	}
 +	return true;
 +}
@@ -773,28 +807,28 @@ index 0000000..7a761ce
 +	uint32_t status = rd(pmu, PMU_G3D_STATUS) & G3D_ON;
 +
 +	if (status != G3D_ON && status != 0) {
-+		printf("SWEET MALI: 2: the domain is neither on nor off (status %#x): left alone\n", rd(pmu, PMU_G3D_STATUS));
++		say("SWEET MALI: 2: the domain is neither on nor off (status %#x): left alone\n", rd(pmu, PMU_G3D_STATUS));
 +		return false;
 +	}
 +	if (!mali_acpm) {
-+		printf("SWEET MALI: 2: mali_acpm=0: BUCK6 left as found -- the GPU will be touched at the boot's voltage\n");
++		say("SWEET MALI: 2: mali_acpm=0: BUCK6 left as found -- the GPU will be touched at the boot's voltage\n");
 +	} else if (!acpm_ok) {
-+		printf("SWEET MALI: 2: no ACPM: BUCK6 cannot be raised; the GPU is not touched at the boot's voltage\n");
++		say("SWEET MALI: 2: no ACPM: BUCK6 cannot be raised; the GPU is not touched at the boot's voltage\n");
 +		return false;
 +	} else if (!b6out_known && !(b6out_known = rail_read("as found, read again", &b6out_found))) {
-+		printf("SWEET MALI: 2: B6OUT1 cannot be read: not written either; the GPU is not touched at the boot's voltage\n");
++		say("SWEET MALI: 2: B6OUT1 cannot be read: not written either; the GPU is not touched at the boot's voltage\n");
 +		return false;
 +	} else if (b6out_found > b6out_target) {
-+		printf("SWEET MALI: 2: the boot's BUCK6 is above the requested %u uV: no lowering under a running GPU\n", mali_uv);
++		say("SWEET MALI: 2: the boot's BUCK6 is above the requested %u uV: no lowering under a running GPU\n", mali_uv);
 +		return false;
 +	} else if (b6out_found == b6out_target) {
-+		printf("SWEET MALI: 2: B6OUT1 is %#x (%u mV) already: not written\n", b6out_found, 300 + b6out_found * 25 / 4);
++		say("SWEET MALI: 2: B6OUT1 is %#x (%u mV) already: not written\n", b6out_found, 300 + b6out_found * 25 / 4);
 +	} else {
-+		printf("SWEET MALI: 2: ACPM: B6OUT1 = %#x (%u uV, was %#x), read back, then %u us\n", b6out_target, mali_uv,
++		say("SWEET MALI: 2: ACPM: B6OUT1 = %#x (%u uV, was %#x), read back, then %u us\n", b6out_target, mali_uv,
 +		    b6out_found, RAIL_SETTLE_US);
 +		rail_changed = true;
 +		if (!rail_set(b6out_target)) {
-+			printf("SWEET MALI: 2: BUCK6 did not reach the selected %u uV: the GPU is not touched\n", mali_uv);
++			say("SWEET MALI: 2: BUCK6 did not reach the selected %u uV: the GPU is not touched\n", mali_uv);
 +			return false;
 +		}
 +	}
@@ -803,11 +837,11 @@ index 0000000..7a761ce
 +		 * The clock is whatever S-Boot set, as dream2lte-mainline uses it: on the S8+ PLL_CON0 at +0x120 reads 0
 +		 * while CMU_G3D's user mux (+0x100 bit 4) selects CMU_TOP's G3D clock (boot s8p-t2). Not touched.
 +		 */
-+		printf("SWEET MALI: 2: the domain is on already: no power-on, the clock as S-Boot set it (+0x100 %#x, "
++		say("SWEET MALI: 2: the domain is on already: no power-on, the clock as S-Boot set it (+0x100 %#x, "
 +		    "PLL_CON0 %#x); it is left on whatever happens\n", rd(cmu_g3d, MUX_G3D_USER), rd(cmu_g3d, PLL_CON0));
 +		return true;
 +	}
-+	printf("SWEET MALI: 2: the power-on: PLL_CON2 = %#x (was %#x), PLL_CON0 |= MUX_SEL, CMU_G3D +0x100 |= bit 4\n",
++	say("SWEET MALI: 2: the power-on: PLL_CON2 = %#x (was %#x), PLL_CON0 |= MUX_SEL, CMU_G3D +0x100 |= bit 4\n",
 +	    PLL_CON2_LOCK, rd(cmu_g3d, PLL_CON2));
 +	powered_here = true;
 +	wr(cmu_g3d, PLL_CON2, PLL_CON2_LOCK);
@@ -815,11 +849,11 @@ index 0000000..7a761ce
 +	wr(cmu_g3d, MUX_G3D_USER, rd(cmu_g3d, MUX_G3D_USER) | MUX_SEL);
 +	wr(pmu, PMU_G3D_CONFIGURATION, (rd(pmu, PMU_G3D_CONFIGURATION) & ~G3D_ON) | G3D_ON);
 +	if (!wait_for(pmu, PMU_G3D_STATUS, G3D_ON, G3D_ON, G3D_WAIT_US)) {
-+		printf("SWEET MALI: 2: the domain did not come up: status %#x after %u ms\n", rd(pmu, PMU_G3D_STATUS),
++		say("SWEET MALI: 2: the domain did not come up: status %#x after %u ms\n", rd(pmu, PMU_G3D_STATUS),
 +		    G3D_WAIT_US / 1000);
 +		return false;
 +	}
-+	printf("SWEET MALI: 2: the domain is on: status %#x\n", rd(pmu, PMU_G3D_STATUS));
++	say("SWEET MALI: 2: the domain is on: status %#x\n", rd(pmu, PMU_G3D_STATUS));
 +	return true;
 +}
 +
@@ -832,17 +866,17 @@ index 0000000..7a761ce
 +step_dtzpc(void)
 +{
 +	if (!powered_here) {
-+		printf("SWEET MALI: 3: the boot left the domain on: nothing done\n");
++		say("SWEET MALI: 3: the boot left the domain on: nothing done\n");
 +		return true;
 +	}
-+	printf("SWEET MALI: 3: NO DTZPC CALL MADE (its address for this SoC is not yet known -- see this file's header); "
++	say("SWEET MALI: 3: NO DTZPC CALL MADE (its address for this SoC is not yet known -- see this file's header); "
 +	    "the bus dividers: MUX_CLK_G3D_BUSD = 0, DIV_CLK_G3D_BUSD = 0, DIV_CLK_G3D_BUSP = 3; were %#x, %#x, %#x\n",
 +	    rd(cmu_g3d, MUX_CLK_G3D_BUSD), rd(cmu_g3d, DIV_CLK_G3D_BUSD), rd(cmu_g3d, DIV_CLK_G3D_BUSP));
 +	wr(cmu_g3d, MUX_CLK_G3D_BUSD, 0);
 +	wr(cmu_g3d, DIV_CLK_G3D_BUSD, 0);
 +	wr(cmu_g3d, DIV_CLK_G3D_BUSP, 3);
 +	if (!wait_for(cmu_g3d, DIV_CLK_G3D_BUSP, CLK_CON_BUSY, 0, MUX_BUSY_US)) {
-+		printf("SWEET MALI: 3: DIV_CLK_G3D_BUSP still busy: %#x\n", rd(cmu_g3d, DIV_CLK_G3D_BUSP));
++		say("SWEET MALI: 3: DIV_CLK_G3D_BUSP still busy: %#x\n", rd(cmu_g3d, DIV_CLK_G3D_BUSP));
 +		return false;
 +	}
 +	return true;
@@ -853,13 +887,13 @@ index 0000000..7a761ce
 +{
 +	uint32_t as_present, js_present, tiler, shaders_hi;
 +
-+	printf("SWEET MALI: 4: reading GPU_ID at %#lx, the first read of the GPU\n", MALI_PHYS);
++	say("SWEET MALI: 4: reading GPU_ID at %#lx, the first read of the GPU\n", MALI_PHYS);
 +	gpu_id = rd(mali, GPU_ID);
-+	printf("SWEET MALI: 4: GPU_ID %#x: architecture %u.%u revision %u, product %u, version r%up%u\n", gpu_id,
++	say("SWEET MALI: 4: GPU_ID %#x: architecture %u.%u revision %u, product %u, version r%up%u\n", gpu_id,
 +	    gpu_id >> 28, (gpu_id >> 24) & 0xf, (gpu_id >> 20) & 0xf, (gpu_id >> 16) & 0xf, (gpu_id >> 12) & 0xf,
 +	    (gpu_id >> 4) & 0xff);
 +	if (((gpu_id >> 16) & MALI_G71_MASK) != MALI_G71_WANT) {
-+		printf("SWEET MALI: 4: not a Mali-G71 ((GPU_ID >> 16) & %#x should be %#x): nothing more is done with it\n",
++		say("SWEET MALI: 4: not a Mali-G71 ((GPU_ID >> 16) & %#x should be %#x): nothing more is done with it\n",
 +		    MALI_G71_MASK, MALI_G71_WANT);
 +		return false;
 +	}
@@ -870,17 +904,17 @@ index 0000000..7a761ce
 +	as_present = rd(mali, GPU_AS_PRESENT);
 +	js_present = rd(mali, GPU_JS_PRESENT);
 +	mmu_features = rd(mali, GPU_MMU_FEATURES);
-+	printf("SWEET MALI: 4: MMU_FEATURES %#x: %u bits of GPU address, %u of physical address\n", mmu_features,
++	say("SWEET MALI: 4: MMU_FEATURES %#x: %u bits of GPU address, %u of physical address\n", mmu_features,
 +	    mmu_features & 0xff, (mmu_features >> 8) & 0xff);
-+	printf("SWEET MALI: 4: shader cores %#x (%u of them; above bit 31 %#x; the known-good dreamlte mask is 0x17771777), "
++	say("SWEET MALI: 4: shader cores %#x (%u of them; above bit 31 %#x; the known-good dreamlte mask is 0x17771777), "
 +	    "tiler %#x, L2 %#x; address spaces %#x, job slots %#x\n", shader_mask, __builtin_popcount(shader_mask),
 +	    shaders_hi, tiler, l2_mask, as_present, js_present);
 +	if (shader_mask == 0 || shaders_hi != 0) {
-+		printf("SWEET MALI: 4: shader cores %#x:%08x: not going on\n", shaders_hi, shader_mask);
++		say("SWEET MALI: 4: shader cores %#x:%08x: not going on\n", shaders_hi, shader_mask);
 +		return false;
 +	}
 +	if (!(as_present & 1) || (js_present & 3) != 3 || tiler == 0 || l2_mask == 0) {
-+		printf("SWEET MALI: 4: no address space 0, job slots 0 and 1, tiler or L2: not going on\n");
++		say("SWEET MALI: 4: no address space 0, job slots 0 and 1, tiler or L2: not going on\n");
 +		return false;
 +	}
 +	return true;
@@ -890,11 +924,11 @@ index 0000000..7a761ce
 +step_reset(void)
 +{
 +	if (!gpu_reset()) {
-+		printf("SWEET MALI: 5: GPU_ID %#x, but it did not finish a reset (GPU_INT_RAWSTAT %#x)\n", gpu_id,
++		say("SWEET MALI: 5: GPU_ID %#x, but it did not finish a reset (GPU_INT_RAWSTAT %#x)\n", gpu_id,
 +		    rd(mali, GPU_INT_RAWSTAT));
 +		return false;
 +	}
-+	printf("SWEET MALI: 5: reset; COHERENCY_ENABLE reads %#x, L2_MMU_CONFIG %#x\n", rd(mali, COHERENCY_ENABLE),
++	say("SWEET MALI: 5: reset; COHERENCY_ENABLE reads %#x, L2_MMU_CONFIG %#x\n", rd(mali, COHERENCY_ENABLE),
 +	    rd(mali, GPU_L2_MMU_CONFIG));
 +	return true;
 +}
@@ -906,11 +940,11 @@ index 0000000..7a761ce
 +	const char *which = NULL;
 +
 +	if (!gpu_cores_on(&which)) {
-+		printf("SWEET MALI: 6: %s did not power up: L2 ready %#x, shaders %#x, tiler %#x\n", which,
++		say("SWEET MALI: 6: %s did not power up: L2 ready %#x, shaders %#x, tiler %#x\n", which,
 +		    rd(mali, L2_READY), rd(mali, SHADER_READY), rd(mali, TILER_READY));
 +		return false;
 +	}
-+	printf("SWEET MALI: 6: GPU_ID %#x (Mali-G71), %u shader cores %#x, tiler %#x, L2 %#x: all powered\n", gpu_id,
++	say("SWEET MALI: 6: GPU_ID %#x (Mali-G71), %u shader cores %#x, tiler %#x, L2 %#x: all powered\n", gpu_id,
 +	    __builtin_popcount(shader_mask), shader_mask, tiler, l2_mask);
 +	return true;
 +}
@@ -944,19 +978,19 @@ index 0000000..7a761ce
 +	bool ok;
 +
 +	if (((mmu_features >> 8) & 0xff) < PA_BITS_NEEDED) {
-+		printf("SWEET MALI: 7: %u bits of physical address: the kernel's memory (0x880000000 on) is out of reach\n",
++		say("SWEET MALI: 7: %u bits of physical address: the kernel's memory (0x880000000 on) is out of reach\n",
 +		    (mmu_features >> 8) & 0xff);
 +		return false;
 +	}
 +	if (kmem_alloc(kernel_map, &page, PAGE_SIZE, KMA_KOBJECT | KMA_ZERO | KMA_DATA, VM_KERN_MEMORY_IOKIT) !=
 +	    KERN_SUCCESS) {
-+		printf("SWEET MALI: 7: no page for the job\n");
++		say("SWEET MALI: 7: no page for the job\n");
 +		return false;
 +	}
 +	gpu = kvtophys(page);
 +	job = (volatile uint32_t *)page;
 +	target = (volatile uint32_t *)(page + 0x800);
-+	printf("SWEET MALI: 7: address space 0 in identity mode; a write-value job on slot 1 at %#llx\n", gpu);
++	say("SWEET MALI: 7: address space 0 in identity mode; a write-value job on slot 1 at %#llx\n", gpu);
 +	as0_update(0, TRANSCFG_IDENTITY);
 +	job[4] = (2u << 1) | 1u | (1u << 16);   /* write value; 64-bit pointers; job index 1 */
 +	job[8] = (uint32_t)(gpu + 0x800);
@@ -977,7 +1011,7 @@ index 0000000..7a761ce
 +
 +	FlushPoC_DcacheRegion(page, PAGE_SIZE);
 +	ok = *target == JOB_VALUE;
-+	printf("SWEET MALI: 7: job interrupts %#x, slot status %#x, MMU fault %#x, job status %#x, the word %#x%s\n",
++	say("SWEET MALI: 7: job interrupts %#x, slot status %#x, MMU fault %#x, job status %#x, the word %#x%s\n",
 +	    rd(mali, JOB_INT_RAWSTAT), rd(mali, JS1 + JS_STATUS), rd(mali, AS0 + AS_FAULTSTATUS), job[0], *target,
 +	    ok ? " -- THE GPU RAN IT" : " -- NOT WRITTEN");
 +	wr(mali, JOB_INT_CLEAR, 0xffffffffu);
@@ -1017,12 +1051,12 @@ index 0000000..7a761ce
 +		mali_uv = B6OUT_MOST * 6250u + 300000u;
 +	}
 +	b6out_target = (uint8_t)((mali_uv - 300000u) * 4 / 25);
-+	printf("SWEET MALI: mali=%u (of %u steps), mali_acpm=%u, mali_uv=%u (B6OUT1 target %#x)\n", mali_n, STEPS,
++	say("SWEET MALI: mali=%u (of %u steps), mali_acpm=%u, mali_uv=%u (B6OUT1 target %#x)\n", mali_n, STEPS,
 +	    mali_acpm, mali_uv, b6out_target);
 +	for (step = 1; step <= mali_n; step++) {
-+		printf("SWEET MALI: %u: %s\n", step, steps[step - 1].name);
++		say("SWEET MALI: %u: %s\n", step, steps[step - 1].name);
 +		if (!steps[step - 1].make()) {
-+			printf("SWEET MALI: %u: did not succeed: stopping here (reached %u of %u)\n", step, step - 1, STEPS);
++			say("SWEET MALI: %u: did not succeed: stopping here (reached %u of %u)\n", step, step - 1, STEPS);
 +			if (powered_here) {
 +				wr(pmu, PMU_G3D_CONFIGURATION, rd(pmu, PMU_G3D_CONFIGURATION) & ~G3D_ON);
 +			}
@@ -1030,7 +1064,7 @@ index 0000000..7a761ce
 +		}
 +		reached = step;
 +	}
-+	printf("SWEET MALI: reached %u of %u steps\n", reached, STEPS);
++	say("SWEET MALI: reached %u of %u steps\n", reached, STEPS);
 +}
 +
 +#endif /* DREAMLTE */
@@ -1059,3 +1093,28 @@ index b6ba676..f17939b 100644
  	{
  	uint32_t emmcprobe = 0;
  	PE_parse_boot_argn("emmcprobe", &emmcprobe, sizeof(emmcprobe));
+diff --git a/pexpert/arm/pe_serial.c b/pexpert/arm/pe_serial.c
+index 1966bdd..9530f4d 100644
+--- a/pexpert/arm/pe_serial.c
++++ b/pexpert/arm/pe_serial.c
+@@ -772,6 +772,20 @@ klog_putc(uint8_t c)
+ 	klog_hdr[1] = klog_start;
+ 	klog_hdr[2] = klog_size;
+ }
++
++/*
++ * A line straight into the pmsg ring, now, not through the console: what a
++ * driver says right before the SoC hangs is kept (bsd/dev/sweet_mali.c).
++ */
++void sweet_klog_line(const char *s);
++void
++sweet_klog_line(const char *s)
++{
++	for (; *s; s++) {
++		klog_putc((uint8_t)*s);
++	}
++	__builtin_arm_dsb(0xf);
++}
+ #endif
+ 
+ static void
