@@ -127,6 +127,18 @@ sweet_lowram_read(boot_args *args)
 	return span;
 }
 
+/* pa in a low range: arm_vm_page_granular_prot maps blocks of these too */
+static bool
+sweet_lowram_has(pmap_paddr_t pa)
+{
+	for (unsigned int i = 0; i < sweet_lowram_count; i++) {
+		if (pa >= sweet_lowram_base[i] && pa < sweet_lowram_end[i]) {
+			return true;
+		}
+	}
+	return false;
+}
+
 /* The low ranges to the VM, outside vm_pages[] (vm_page_create, as ml_static_mfree). */
 extern void vm_page_create(ppnum_t start, ppnum_t end);
 __startup_func
@@ -146,6 +158,13 @@ STARTUP(EARLY_BOOT, STARTUP_RANK_FIRST, sweet_lowram_release);
 '''
 
 edit('osfmk/arm64/arm_vm_init.c', [
+    # the aperture's block mappings were for the high bank only: the low ranges' slides mapped nothing (t15)
+    ('\t\t\tif ((pa >= gPhysBase) && (pa < real_avail_end)) {\n',
+     '#if defined(DREAMLTE)\n'
+     '\t\t\tif (((pa >= gPhysBase) && (pa < real_avail_end)) || (pa < gPhysBase && sweet_lowram_has(pa))) {\n'
+     '#else\n'
+     '\t\t\tif ((pa >= gPhysBase) && (pa < real_avail_end)) {\n'
+     '#endif\n', 1),
     ('SECURITY_READ_ONLY_LATE(vm_map_address_t) physmap_end = (vm_map_address_t)0;\n',
      'SECURITY_READ_ONLY_LATE(vm_map_address_t) physmap_end = (vm_map_address_t)0;\n' + GLOBALS, 1),
     # the aperture: one entry per low range, after the high bank's
