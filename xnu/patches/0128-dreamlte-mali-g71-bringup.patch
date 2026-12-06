@@ -389,10 +389,10 @@ index 0000000..252613c
 +#endif /* DREAMLTE */
 diff --git a/bsd/dev/sweet_mali.c b/bsd/dev/sweet_mali.c
 new file mode 100644
-index 0000000..d4a51ff
+index 0000000..c784230
 --- /dev/null
 +++ b/bsd/dev/sweet_mali.c
-@@ -0,0 +1,675 @@
+@@ -0,0 +1,674 @@
 +/*
 + * The GPU of the Galaxy S8 and S8+ (dreamlte, dream2lte; Exynos 8895), a Mali-G71 MP20, brought up from the kernel step
 + * by step. Only with boot-arg mali=N: every address below belongs to these phones, and nothing is touched without it.
@@ -783,12 +783,11 @@ index 0000000..d4a51ff
 +	say("SWEET MALI: 1: G3D configuration %#x, status %#x: the domain is %s\n", rd(pmu, PMU_G3D_CONFIGURATION),
 +	    status, (status & G3D_ON) == G3D_ON ? "on" : (status & G3D_ON) == 0 ? "off" : "NEITHER ON NOR OFF");
 +	if ((status & G3D_ON) == G3D_ON) {
++		/*
++		 * Only the registers named above: CMU_G3D has holes, and a read of one is a synchronous
++		 * external abort (ESR 0x96000210, boot s8p-t5: a dump of +0x0..+0x1ff panicked at +0x4).
++		 */
 +		pll_say("as found");
-+		for (uint32_t at = 0; at < 0x200; at += 4) {   /* where the G3D's clock comes from: what is set */
-+			if (rd(cmu_g3d, at) != 0) {
-+				say("SWEET MALI: 1: CMU_G3D +%#x = %#x\n", at, rd(cmu_g3d, at));
-+			}
-+		}
 +	} else {
 +		say("SWEET MALI: 1: CMU_G3D not read while the domain is off (it may be inside it)\n");
 +	}
