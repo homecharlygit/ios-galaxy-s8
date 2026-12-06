@@ -8,6 +8,11 @@
  * Mainline sources: clk-exynos8895.c (gates), exynos-usi.c (USI v1 SW_CONF),
  * i2c-exynos5.c (HSI2C, Exynos8895 timing), s6sy761.c (protocol).
  *
+ * The SM-G955F (S8+, dream2lte) has an STM FTS8 ("stm,fts_touch" in its
+ * stock DT, "st,stmfts8" in the dream2lte mainline port) at 0x49 on the same
+ * bus, rails and interrupt pin; its protocol is mainline stmfts.c's with the
+ * FTS8 changes of github.com/proshiv85-byte/dream2lte-mainline (patch 0003).
+ *
  * Polled, no interrupts: every step is logged before the next MMIO access,
  * so a hang shows the access that stalled.
  */
@@ -61,6 +66,7 @@
 #define TX_FULL			(1u << 7)
 
 #define TS_ADDR			0x48
+#define FTS8_ADDR		0x49
 #define TIMER_HZ		26000000UL
 #define CLKIN			26000000u	/* USI09 user mux forced to OSCCLK */
 #define SCL_HZ			400000u
@@ -191,14 +197,41 @@ static void dump(const char *what, const uint8_t *b, unsigned n, uint32_t st)
 	out("\n");
 }
 
-void touch_probe(void (*kv_fn)(const char *, uint64_t), void (*out_fn)(const char *))
+/*
+ * S8+: FTS8. READ_INFO (0x80) answers once the controller has booted (it
+ * stretches the clock until then: dream2lte-mainline retries 25 x 20 ms).
+ * Nothing is written: the kernel (0129) resets it and enables its interrupt.
+ */
+static void fts8_probe(void)
+{
+	uint8_t c, b[8];
+	uint32_t st = 1;
+
+	dev = FTS8_ADDR;
+	for (int i = 0; i < 25 && st; i++) {
+		c = 0x80;	/* STMFTS_READ_INFO */
+		st = xfer(&c, 1, b, 8);
+		if (st)
+			delay_ms(20);
+	}
+	dump("fts8 info", b, 8, st);
+	c = 0x85;	/* STMFTS_READ_ONE_EVENT */
+	st = xfer(&c, 1, b, 8);
+	dump("fts8 event", b, 8, st);
+	kv("gpa1 dat", rd(GPA1 + 4));
+	out("\nTOUCH probe done\n");
+	dev = TS_ADDR;
+}
+
+void touch_probe(void (*kv_fn)(const char *, uint64_t), void (*out_fn)(const char *), int dream2)
 {
 	uint8_t c, b[11];
 	uint32_t st;
 
 	kv = kv_fn;
 	out = out_fn;
-	out("TOUCH probe (S6SY761 hsi2c_23 0x108e0000)\n");
+	out(dream2 ? "TOUCH probe (FTS8 0x49 hsi2c_23 0x108e0000)\n" :
+		     "TOUCH probe (S6SY761 hsi2c_23 0x108e0000)\n");
 	delay_ms(200);	/* rails just enabled by pmic_init; s6sy761.c waits 140 */
 	show("top mux", TOP_USI09_MUX);
 	show("div", TOP_USI09_DIV);
@@ -242,6 +275,10 @@ void touch_probe(void (*kv_fn)(const char *, uint64_t), void (*out_fn)(const cha
 	kv("fs2", hr(TIMING_FS2));
 	kv("fs3", hr(TIMING_FS3));
 	out("\n");
+	if (dream2) {
+		fts8_probe();
+		return;
+	}
 
 	c = 0x55;	/* BOOT_STATUS: 0x20 = application */
 	st = xfer(&c, 1, b, 1);

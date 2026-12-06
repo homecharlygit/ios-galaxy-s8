@@ -1,5 +1,8 @@
 /* SPDX-License-Identifier: GPL-2.0-only
- * Galaxy S8 (SM-G950F, Exynos 8895) XNU loader.
+ * Galaxy S8 / S8+ (SM-G950F dreamlte, SM-G955F dream2lte, Exynos 8895) XNU
+ * loader. One image for both: the board is read from S-Boot's
+ * /chosen/bootargs (androidboot.em.model=SM-G955F is the S8+), and XNU is
+ * told with boot-arg dream2=1.
  *
  * S-Boot hands us the BOOT ramdisk as /chosen/linux,initrd-{start,end}; it
  * holds a tools/mkpayload.py "SWEETXNU" v1 container (Mach-O segments, ADT,
@@ -11,6 +14,12 @@
  * Every step is drawn on the S-Boot framebuffer and appended to TWRP's
  * ramoops console zone, so after a forced reboot into TWRP the log is in
  * /sys/fs/pstore/console-ramoops-0 (tools/dreamlte-log-pull.ps1).
+ *
+ * The S8+'s TWRP has a much smaller ramoops (measured 2026-12-06:
+ * mem_address 0x92000000, mem_size 32 KiB, record_size 16 KiB, console_size
+ * 0, pmsg_size 16 KiB, so one 16 KiB dump zone, then the pmsg zone at
+ * 0x92004000). There the pmsg copy goes to that zone instead, as a ring:
+ * TWRP shows its last 16 KiB as /sys/fs/pstore/pmsg-ramoops-0.
  */
 #include <stdint.h>
 #include "../fdt.h"
@@ -52,10 +61,14 @@ struct prz {
 	uint8_t data[];
 };
 #define RAMOOPS_PMSG		0x92180000UL	/* after dump, console, ftrace */
+#define DREAM2_PMSG		0x92004000UL	/* S8+ TWRP: after one 16 KiB dump zone */
+#define DREAM2_PMSG_SIZE	0x4000UL
 static volatile struct prz *const prz = (volatile struct prz *)RAMOOPS_CONSOLE;
-static volatile struct prz *const prz2 = (volatile struct prz *)RAMOOPS_PMSG;
+static volatile struct prz *prz2;
+static uint32_t prz2_cap;	/* data bytes of the pmsg zone */
 #define PRZ_DATA_MAX	(RAMOOPS_CONSOLE_SIZE - 12)
 static uint32_t log_len, log2_len;
+static int dream2;		/* SM-G955F */
 
 static void prz_put(volatile struct prz *z, uint32_t *len, char c)
 {
@@ -64,6 +77,18 @@ static void prz_put(volatile struct prz *z, uint32_t *len, char c)
 	z->data[(*len)++] = (uint8_t)c;
 	z->start = *len;
 	z->size = *len;
+}
+
+/* persistent_ram ring: start = next write offset, size = bytes held. */
+static void prz_ring(volatile struct prz *z, uint32_t cap, uint32_t *total, char c)
+{
+	if (!z || !cap)
+		return;
+	uint32_t at = *total % cap;
+	z->data[at] = (uint8_t)c;
+	(*total)++;
+	z->start = (at + 1) % cap;
+	z->size = *total < cap ? *total : cap;
 }
 
 /* console zone only: used for the XNU marker padding */
@@ -75,7 +100,7 @@ static void log_ch1(char c)
 static void log_ch(char c)
 {
 	prz_put(prz, &log_len, c);
-	prz_put(prz2, &log2_len, c);
+	prz_ring(prz2, prz2_cap, &log2_len, c);
 }
 
 /* ---- screen console ---- */
@@ -257,6 +282,46 @@ static int64_t days_from_civil(int64_t y, unsigned m, unsigned d)
 	return era * 146097 + (int64_t)doe - 719468;
 }
 
+/* Append " key=value" to XNU's boot-args, if it fits. */
+static void append_arg(volatile struct boot_args *ba, const char *arg)
+{
+	int at = 0, n = 0;
+	while (at < BOOT_LINE_LENGTH && ba->CommandLine[at])
+		at++;
+	while (arg[n])
+		n++;
+	if (at + n >= BOOT_LINE_LENGTH)
+		return;
+	for (int i = 0; i < n; i++)
+		ba->CommandLine[at++] = arg[i];
+	ba->CommandLine[at] = 0;
+}
+
+/* Is the S8+ (SM-G955F) the board? S-Boot's bootargs name the model. */
+static int find_text(uintptr_t at, uint32_t len, const char *what)
+{
+	uint32_t n = 0;
+	while (what[n])
+		n++;
+	for (uint32_t i = 0; i + n <= len; i++) {
+		uint32_t j = 0;
+		while (j < n && *(volatile const char *)(at + i + j) == what[j])
+			j++;
+		if (j == n)
+			return 1;
+	}
+	return 0;
+}
+
+static int board_is_dream2(uintptr_t dtb)
+{
+	uintptr_t args;
+	uint32_t len;
+	if (!fdt_chosen_prop(dtb, "bootargs", &args, &len) || len > 0x2000)
+		return 0;
+	return find_text(args, len, "SM-G955") || find_text(args, len, "dream2lte");
+}
+
 /* XNU's platform expert has no clock on the S8 (iOS showed 1969). Pass the
  * PMIC RTC as "s8rtc=" = UTC seconds at system-counter zero; the kernel
  * adds the counter (patch 0124, PEGetUTCTimeOfDay). RTC bytes from 0x04:
@@ -280,29 +345,29 @@ static void rtc_bootarg(volatile struct boot_args *ba, uint64_t raw)
 		num[n++] = (char)('0' + t % 10);
 		t /= 10;
 	} while (t && n < 20);
-	int at = 0;
-	while (at < BOOT_LINE_LENGTH && ba->CommandLine[at])
-		at++;
-	const char *key = " s8rtc=";
-	if (at + 7 + n >= BOOT_LINE_LENGTH)
-		return;
-	for (int i = 0; key[i]; i++)
-		ba->CommandLine[at++] = key[i];
+	char arg[32] = " s8rtc=";
+	int at = 7;
 	while (n)
-		ba->CommandLine[at++] = num[--n];
-	ba->CommandLine[at] = 0;
+		arg[at++] = num[--n];
+	arg[at] = 0;
+	append_arg(ba, arg);
 }
 
 uint64_t dl_main(uintptr_t dtb, uint64_t el, uint64_t sctlr)
 {
 	*(volatile uint32_t *)DECON_TRIG = DECON_TRIG_UNMASK;
+	dream2 = el == 1 && board_is_dream2(dtb);
+	prz2 = (volatile struct prz *)(dream2 ? DREAM2_PMSG : RAMOOPS_PMSG);
+	prz2_cap = (uint32_t)(dream2 ? DREAM2_PMSG_SIZE : RAMOOPS_CONSOLE_SIZE) - 12;
 	prz->sig = PRZ_SIG;
 	prz->start = prz->size = 0;
 	prz2->sig = PRZ_SIG;
 	prz2->start = prz2->size = 0;
 	fill(0, 0, FB_W, FB_H, 0xff000000U);
 	fg = 0xffffff00U;
-	out("S8LOADER BEGIN  (ios-s8 dreamlte XNU loader)\n");
+	out("S8LOADER BEGIN  (ios-s8 dreamlte/dream2lte XNU loader)\n");
+	out(dream2 ? "board: Galaxy S8+ (SM-G955F, dream2lte)\n" :
+		     "board: Galaxy S8 (SM-G950F, dreamlte)\n");
 	fg = 0xffffffffU;
 	kv("EL", el);
 	kv("SCTLR", sctlr);
@@ -410,8 +475,10 @@ uint64_t dl_main(uintptr_t dtb, uint64_t el, uint64_t sctlr)
 	out("\n");
 	ufs_probe(kv, out, UFS_PROBE_DMA);
 	rtc_bootarg(ba, pmic_init(kv, out));
+	if (dream2)
+		append_arg(ba, " dream2=1");
 	clean(ba_pa, ba_pa + PAGE_SIZE);
-	touch_probe(kv, out);
+	touch_probe(kv, out, dream2);
 	battery_probe(kv, out);
 	display_probe(kv, out);
 	mngs_probe(kv, out);
@@ -422,7 +489,7 @@ uint64_t dl_main(uintptr_t dtb, uint64_t el, uint64_t sctlr)
 	out("\nJUMP TO XNU\n");
 	reserve_marker();
 	clean(RAMOOPS_CONSOLE, RAMOOPS_CONSOLE + RAMOOPS_CONSOLE_SIZE);
-	clean(RAMOOPS_PMSG, RAMOOPS_PMSG + RAMOOPS_CONSOLE_SIZE);
+	clean((uintptr_t)prz2, (uintptr_t)prz2 + prz2_cap + 12);
 	return entry_pa;
 }
 

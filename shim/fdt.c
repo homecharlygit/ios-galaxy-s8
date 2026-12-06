@@ -36,7 +36,7 @@ static uintptr_t skip_str(uintptr_t p)
 	return p + 1;
 }
 
-int fdt_chosen_u64(uintptr_t fdt, const char *prop, uint64_t *out)
+int fdt_chosen_prop(uintptr_t fdt, const char *prop, uintptr_t *val, uint32_t *len)
 {
 	if (!fdt || be32(fdt) != FDT_MAGIC)
 		return 0;
@@ -61,18 +61,14 @@ int fdt_chosen_u64(uintptr_t fdt, const char *prop, uint64_t *out)
 			depth--;
 			break;
 		case FDT_PROP: {
-			uint32_t len = be32(p), nameoff = be32(p + 4);
-			uintptr_t val = p + 8;
+			uint32_t plen = be32(p), nameoff = be32(p + 4);
+			uintptr_t pval = p + 8;
 			if (in_chosen && streq((const char *)(strings + nameoff), prop)) {
-				if (len == 4)
-					*out = be32(val);
-				else if (len == 8)
-					*out = (uint64_t)be32(val) << 32 | be32(val + 4);
-				else
-					return 0;
+				*val = pval;
+				*len = plen;
 				return 1;
 			}
-			p = align4(val + len);
+			p = align4(pval + plen);
 			break;
 		}
 		case FDT_NOP:
@@ -81,4 +77,20 @@ int fdt_chosen_u64(uintptr_t fdt, const char *prop, uint64_t *out)
 			return 0;
 		}
 	}
+}
+
+int fdt_chosen_u64(uintptr_t fdt, const char *prop, uint64_t *out)
+{
+	uintptr_t val;
+	uint32_t len;
+
+	if (!fdt_chosen_prop(fdt, prop, &val, &len))
+		return 0;
+	if (len == 4)
+		*out = be32(val);
+	else if (len == 8)
+		*out = (uint64_t)be32(val) << 32 | be32(val + 4);
+	else
+		return 0;
+	return 1;
 }

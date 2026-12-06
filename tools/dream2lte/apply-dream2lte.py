@@ -1,0 +1,285 @@
+#!/usr/bin/env python3
+"""Apply the Galaxy S8+ (SM-G955F, dream2lte, Exynos 8895) layer on top of
+the S8 one (0124, tools/dreamlte/apply-dreamlte.py) and 0126-0128. Output
+is exported as xnu/patches/0129-dream2lte-s8plus.patch.
+
+The S8+ runs the same kernel as the S8. The loader (shim/dreamlte) reads
+the model from S-Boot's bootargs and adds boot-arg dream2=1; everything
+here keys off that at run time, so one kernel serves both phones.
+
+What differs on the S8+, measured on an SM-G955F (2026-12-06) and in
+github.com/proshiv85-byte/dream2lte-mainline:
+  - touch: STM FTS8 at 0x49 on the same hsi2c_23, rails and gpa1-0
+    interrupt as the S8's S6SY761 (0x48). Protocol: mainline stmfts.c and
+    dream2lte-mainline's FTS8 changes (patch 0003: reset, wait for
+    CONTROLLER_READY, interrupt enable {b6 00 2c 48}, force calibration).
+    Coordinates are panel pixels, 1440x2960 (stock DT stm,max_coords).
+  - TWRP's ramoops: 32 KiB at 0x92000000 (one 16 KiB dump zone, no console
+    zone, 16 KiB pmsg at 0x92004000), not the S8 TWRP's 2 MiB. The kernel's
+    console copy goes to that pmsg zone as a ring (its last 16 KiB).
+  - battery: 3500 mAh (the S8: 3000).
+Every replacement asserts its expected match count.
+Usage: apply-dream2lte.py XNU_TREE
+"""
+import sys
+from pathlib import Path
+
+tree = Path(sys.argv[1])
+
+
+def edit(rel, pairs):
+    path = tree / rel
+    text = path.read_text()
+    for old, new, count in pairs:
+        found = text.count(old)
+        if found != count:
+            raise SystemExit(f'{rel}: expected {count}x {old!r}, found {found}')
+        text = text.replace(old, new)
+    path.write_text(text)
+    print(f'edited {rel}')
+
+
+# ---- console copy in TWRP's pmsg zone: where depends on the phone ----
+edit('pexpert/arm/pe_serial.c', [
+    ('#define KLOG_CAP        (A5_KLOG_SIZE - 12)\n',
+     '/*\n'
+     ' * The S8+ (boot-arg dream2=1, set by the loader) has a smaller TWRP\n'
+     ' * ramoops: 16 KiB of pmsg at 0x92004000. The ring keeps its last 16 KiB.\n'
+     ' */\n'
+     '#define DREAM2_KLOG_PHYS 0x92004000\n'
+     '#define DREAM2_KLOG_SIZE 0x4000\n'
+     'static uint32_t klog_cap = A5_KLOG_SIZE - 12;\n'
+     '#define KLOG_CAP        klog_cap\n', 1),
+    ('\tklog_hdr = (volatile uint32_t *)ml_io_map(A5_KLOG_PHYS, A5_KLOG_SIZE);\n',
+     '\tuint32_t dream2 = 0;\n'
+     '\t(void)PE_parse_boot_argn("dream2", &dream2, sizeof(dream2));\n'
+     '\tklog_cap = (dream2 ? DREAM2_KLOG_SIZE : A5_KLOG_SIZE) - 12;\n'
+     '\tklog_hdr = (volatile uint32_t *)ml_io_map(dream2 ? DREAM2_KLOG_PHYS : A5_KLOG_PHYS,\n'
+     '\t    dream2 ? DREAM2_KLOG_SIZE : A5_KLOG_SIZE);\n', 1),
+    # The loader's ring may already have wrapped in 16 KiB: continue at its
+    # write offset, whatever it is, as long as the header is consistent.
+    ('\tif (klog_hdr[0] == 0x43474244u && klog_hdr[1] == klog_hdr[2] &&\n'
+     '\t    klog_hdr[2] < KLOG_CAP - 0x10000) {\n'
+     '\t\tklog_start = klog_size = klog_hdr[2];\n',
+     '\tif (klog_hdr[0] == 0x43474244u && klog_hdr[1] < KLOG_CAP && klog_hdr[2] <= KLOG_CAP &&\n'
+     '\t    (klog_hdr[2] == KLOG_CAP || klog_hdr[1] == klog_hdr[2])) {\n'
+     '\t\tklog_start = klog_hdr[1];\n'
+     '\t\tklog_size = klog_hdr[2];\n', 1),
+])
+
+# ---- touch: FTS8 on the S8+ ----
+FTS8 = r'''
+/*
+ * Galaxy S8+ (SM-G955F): STM FTS8 at 0x49, same bus, rails and interrupt
+ * pin as the S8's S6SY761. mainline stmfts.c + dream2lte-mainline 0003.
+ * Events are 8 bytes: [0] low nibble the event, high nibble the finger;
+ * x = [1] | ([2] & 0xf) << 8, y = [2] >> 4 | [3] << 4, panel pixels.
+ */
+#define FTS8_ADDR               0x49u
+#define FTS8_READ_INFO          0x80u
+#define FTS8_READ_ONE_EVENT     0x85u
+#define FTS8_MS_MT_SENSE_ON     0x93u
+#define FTS8_SYSTEM_RESET       0xa0u
+#define FTS8_FULL_FORCE_CAL     0xa2u
+#define FTS8_EV_NO_EVENT        0x00u
+#define FTS8_EV_ENTER           0x03u
+#define FTS8_EV_LEAVE           0x04u
+#define FTS8_EV_MOTION          0x05u
+#define FTS8_EV_ERROR           0x0fu
+#define FTS8_EV_READY           0x10u
+#define FTS8_EV_SLEEP_OUT_READY 0x11u
+#define FTS8_EV_STATUS          0x16u
+#define FTS8_EV_DEBUG           0xdbu
+
+static bool
+fts8_cmd(uint8_t cmd)
+{
+	return s8i2c_xfer(s8ts_i2c, FTS8_ADDR, &cmd, 1, NULL, 0);
+}
+
+static bool
+fts8_event(uint8_t ev[8])
+{
+	uint8_t cmd = FTS8_READ_ONE_EVENT;
+	return s8i2c_xfer(s8ts_i2c, FTS8_ADDR, &cmd, 1, ev, 8);
+}
+
+/* Poll events until one of want/want2 (or ms pass). */
+static bool
+fts8_wait_event(uint8_t want, uint8_t want2, unsigned ms)
+{
+	uint8_t ev[8];
+	for (unsigned t = 0; t < ms; t += 10) {
+		delay(10000);
+		if (fts8_event(ev) && (ev[0] == want || ev[0] == want2)) {
+			return true;
+		}
+	}
+	return false;
+}
+
+/* Panel pixel -> SweetHIDTouch's 1080x1920 grid (see s8ts_report). */
+static void
+fts8_contact(unsigned tid, bool down, unsigned x, unsigned y)
+{
+	if (tid >= S8TS_FINGERS) {
+		return;
+	}
+	if (x > 1439) {
+		x = 1439;
+	}
+	if (y > 2959) {
+		y = 2959;
+	}
+	if (s8ts_native) {
+		x = x * 1080 / 1440;
+		y = y * 1920 / 2960;
+	} else {
+		int px = (int)x - (1440 - 1125) / 2;
+		int py = (int)y - (2960 - 2436) / 2;
+		px = px < 0 ? 0 : (px > 1124 ? 1124 : px);
+		py = py < 0 ? 0 : (py > 2435 ? 2435 : py);
+		x = (unsigned)px * 1080 / 1125;
+		y = (unsigned)py * 1920 / 2436;
+	}
+	if (down) {
+		if (!s8ts_down[tid]) {
+			printf("S8+ TOUCH: down id=%u x=%u y=%u\n", tid, x, y);
+		}
+		s8ts_down[tid] = true;
+		s8ts_x[tid] = (uint16_t)x;
+		s8ts_y[tid] = (uint16_t)y;
+		if (tid < 5) {
+			sweet_hid_touch((int)tid, 1, (int)x, (int)y);
+		}
+	} else if (s8ts_down[tid]) {
+		s8ts_down[tid] = false;
+		if (tid < 5) {
+			sweet_hid_touch((int)tid, 0, s8ts_x[tid], s8ts_y[tid]);
+		}
+	}
+}
+
+static void
+fts8_thread(void *arg, wait_result_t result)
+{
+	uint8_t ev[8];
+	unsigned errors = 0;
+	(void)arg;
+	(void)result;
+	printf("S8+ TOUCH: worker started\n");
+	for (;;) {
+		/* INT (gpa1-0) is level low while events are queued. */
+		if (a5touch_read(s8ts_alive, S8TS_GPA1_DAT) & 1u) {
+			s8ts_wait(8);
+			continue;
+		}
+		if (!fts8_event(ev)) {
+			if (++errors <= 8 || !(errors & 255)) {
+				printf("S8+ TOUCH: event read failed (%u)\n", errors);
+			}
+			s8ts_wait(20);
+			continue;
+		}
+		errors = 0;
+		switch (ev[0]) {
+		case FTS8_EV_NO_EVENT:
+			s8ts_wait(4);   /* INT low with an empty stack */
+			continue;
+		case FTS8_EV_READY:
+		case FTS8_EV_SLEEP_OUT_READY:
+		case FTS8_EV_STATUS:
+		case FTS8_EV_DEBUG:
+			continue;
+		}
+		unsigned tid = ev[0] >> 4;
+		unsigned x = ev[1] | ((unsigned)(ev[2] & 0x0f) << 8);
+		unsigned y = (ev[2] >> 4) | ((unsigned)ev[3] << 4);
+		switch (ev[0] & 0x0f) {
+		case FTS8_EV_ENTER:
+		case FTS8_EV_MOTION:
+			fts8_contact(tid, true, x, y);
+			break;
+		case FTS8_EV_LEAVE:
+			fts8_contact(tid, false, x, y);
+			break;
+		case FTS8_EV_ERROR:
+			printf("S8+ TOUCH: error event %02x %02x %02x %02x %02x %02x\n", ev[1], ev[2], ev[3], ev[4], ev[5], ev[6]);
+			break;
+		}
+	}
+}
+
+/* dream2lte-mainline stmfts_power_on() + stmfts8_configure() + open. */
+static bool
+fts8_start(void)
+{
+	static const uint8_t int_enable[] = { 0xb6, 0x00, 0x2c, 0x48 };
+	uint8_t info[8] = {0}, cmd = FTS8_READ_INFO;
+	thread_t thread;
+	bool ok = false;
+
+	for (int i = 0; i < 25 && !ok; i++) {   /* it stretches the clock while booting */
+		ok = s8i2c_xfer(s8ts_i2c, FTS8_ADDR, &cmd, 1, info, 8);
+		if (!ok) {
+			delay(20000);
+		}
+	}
+	if (!ok) {
+		printf("S8+ TOUCH: no FTS8 at 0x49\n");
+		return false;
+	}
+	printf("S8+ TOUCH: FTS8 info %02x %02x %02x %02x %02x %02x %02x %02x\n", info[0], info[1], info[2], info[3],
+	    info[4], info[5], info[6], info[7]);
+	if (!fts8_cmd(FTS8_SYSTEM_RESET) || !fts8_wait_event(FTS8_EV_READY, FTS8_EV_READY, 500)) {
+		printf("S8+ TOUCH: no CONTROLLER_READY after the reset\n");
+		return false;
+	}
+	if (!s8i2c_xfer(s8ts_i2c, FTS8_ADDR, int_enable, sizeof(int_enable), NULL, 0)) {
+		printf("S8+ TOUCH: interrupt enable failed\n");
+		return false;
+	}
+	if (!fts8_cmd(FTS8_FULL_FORCE_CAL) || !fts8_wait_event(FTS8_EV_STATUS, FTS8_EV_READY, 1000)) {
+		printf("S8+ TOUCH: force calibration not confirmed (going on)\n");
+	}
+	if (!fts8_cmd(FTS8_MS_MT_SENSE_ON)) {
+		printf("S8+ TOUCH: sense on failed\n");
+		return false;
+	}
+	if (kernel_thread_start(fts8_thread, NULL, &thread) == KERN_SUCCESS) {
+		thread_deallocate(thread);
+	} else {
+		printf("S8+ TOUCH: thread start failed\n");
+	}
+	return true;
+}
+'''
+
+edit('bsd/dev/a5xelte_touch.c', [
+    ('static void\ndreamlte_touch_start(void)\n{\n',
+     FTS8.lstrip('\n') + '\nstatic void\ndreamlte_touch_start(void)\n{\n', 1),
+    ('\ts8i2c_reset(s8ts_i2c);\n'
+     '\tif (!s8ts_cmd_read(0x55, b, 1) || b[0] != 0x20) {     /* BOOT_STATUS */\n',
+     '\ts8i2c_reset(s8ts_i2c);\n'
+     '\tuint32_t dream2 = 0;\n'
+     '\t(void)PE_parse_boot_argn("dream2", &dream2, sizeof(dream2));\n'
+     '\tif (dream2) {                                          /* S8+: FTS8 */\n'
+     '\t\t(void)fts8_start();\n'
+     '\t\treturn;\n'
+     '\t}\n'
+     '\tif (!s8ts_cmd_read(0x55, b, 1) || b[0] != 0x20) {     /* BOOT_STATUS */\n', 1),
+])
+
+# ---- battery: 3500 mAh on the S8+ ----
+edit('iokit/Kernel/arm/SweetBattery.cpp', [
+    ('#define SWEET_BAT_MAH 3000u\n',
+     '/* S8 3000 mAh; S8+ (boot-arg dream2=1) 3500 mAh. */\n'
+     'static inline unsigned\n'
+     'sweet_bat_mah(void)\n'
+     '{\n'
+     '\tuint32_t dream2 = 0;\n'
+     '\t(void)PE_parse_boot_argn("dream2", &dream2, sizeof(dream2));\n'
+     '\treturn dream2 ? 3500u : 3000u;\n'
+     '}\n'
+     '#define SWEET_BAT_MAH sweet_bat_mah()\n', 1),
+])

@@ -1,6 +1,8 @@
+diff --git a/iokit/Kernel/arm/SweetCPU.cpp b/iokit/Kernel/arm/SweetCPU.cpp
+index 1774c1e..12a880f 100644
 --- a/iokit/Kernel/arm/SweetCPU.cpp
 +++ b/iokit/Kernel/arm/SweetCPU.cpp
-@@ SweetCPU::startCPU
+@@ -353,6 +353,42 @@ SweetCPU::startCPU(vm_offset_t start_paddr, vm_offset_t arg_paddr)
  		 * core stays dark and IOKit's registration wait times out
  		 * ("CPU registration timeout").
  		 */

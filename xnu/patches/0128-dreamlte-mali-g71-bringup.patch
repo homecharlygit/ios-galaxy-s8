@@ -1,8 +1,22 @@
-diff --git bsd/dev/sweet_acpm.c bsd/dev/sweet_acpm.c
+diff --git a/bsd/conf/files b/bsd/conf/files
+index 851addd..4644778 100644
+--- a/bsd/conf/files
++++ b/bsd/conf/files
+@@ -108,6 +108,8 @@ bsd/dev/sweet_ufs.c			standard
+ bsd/dev/a5xelte_emmc.c			standard
+ bsd/dev/a5xelte_keys.c			standard
+ bsd/dev/a5xelte_touch.c			standard
++bsd/dev/sweet_acpm.c			standard
++bsd/dev/sweet_mali.c			standard
+ bsd/dev/sweet_sample.c			standard
+ bsd/dev/sweet_keys.c			standard
+ bsd/dev/sweet_touch.c			standard
+diff --git a/bsd/dev/sweet_acpm.c b/bsd/dev/sweet_acpm.c
 new file mode 100644
+index 0000000..73b4b9a
 --- /dev/null
 +++ b/bsd/dev/sweet_acpm.c
-@@ -0,0 +1,383 @@
+@@ -0,0 +1,386 @@
 +/*
 + * Exynos 8895 (dreamlte/S8): the always-on power management core (APM) and its ACPM firmware, asked from the kernel.
 + * This is how the GPU driver (sweet_mali.c) reaches the PMIC's BUCK6 (vdd_g3d) to raise the G3D rail before the GPU
@@ -18,13 +32,17 @@ new file mode 100644
 + *   APM SRAM     0x16500000, 0xB400 bytes (the same node, "APM SRAM")                -- 9810's was 0x02039000, 0x30000
 + *   initdata     +0x2850 (the device tree's acpm_ipc initdata-base)                  -- 9810's was 0x7F00
 + *   PMIC channel 2 (the device tree's speedy@15B50000/s2mps17mfd, acpm-ipc-channel)  -- same channel number as 9810
-+ * The first three pages of the SRAM faulting when touched (SRAM_FIRST below) is carried over from the 9810 port as a
-+ * conservative default; it has not been independently confirmed on this phone's APM.
++ * The 9810 port skipped the SRAM's first three pages (they fault there). That cannot be carried over: on the 8895 the
++ * firmware's table itself is at +0x2850, inside them, so the first read went below the mapping (a data abort). The
++ * dream2lte mainline port (github.com/proshiv85-byte/dream2lte-mainline, patch 0006) maps the whole 0xB400 bytes and
++ * reads the table at +0x2850 on the S8+; so does this driver now (no skipped pages). Only addresses the firmware's table
++ * names are read.
 + *
 + * The DVFS and cpufreq-governor and ACPM-stop pieces of the original are left out here: this driver exists only to
 + * raise the GPU's rail (see sweet_mali.c). Pull them over from the original if they are needed later.
 + *
-+ * Status: written, not yet run on the phone.
++ * Status: the PMIC command words match upstream Linux's exynos-acpm-pmic.c (type [11:8] = 1, the S2MPS17's block;
++ * reg [7:0]; function [7:0] of the second word, 0 read, 1 write; value [15:8]; return [31:24]). Not yet run on a phone.
 + */
 +#include <kern/clock.h>
 +#include <kern/locks.h>
@@ -47,7 +65,6 @@ new file mode 100644
 +#define MBOX_INTSR1     0x28
 +#define SRAM_PA         0x16500000UL    /* dreamlte's "APM SRAM" */
 +#define SRAM_SIZE       0xB400
-+#define SRAM_FIRST      0x3000          /* carried over from the 9810 port; not confirmed on this phone */
 +#define INITDATA        0x2850          /* dreamlte's device tree: acpm_ipc { initdata-base = <0x2850>; } */
 +
 +#define ID_CHANNELS     0x08
@@ -116,19 +133,19 @@ new file mode 100644
 +static inline bool
 +sram_ok(uint32_t off, uint32_t bytes)
 +{
-+	return off >= SRAM_FIRST && off <= SRAM_SIZE && bytes <= SRAM_SIZE - off && (off & 3) == 0;
++	return off <= SRAM_SIZE && bytes <= SRAM_SIZE - off && (off & 3) == 0;
 +}
 +
 +static inline uint32_t
 +srd(uint32_t off)
 +{
-+	return rd(sram, off - SRAM_FIRST);
++	return rd(sram, off);
 +}
 +
 +static inline void
 +swr(uint32_t off, uint32_t v)
 +{
-+	wr(sram, off - SRAM_FIRST, v);
++	wr(sram, off, v);
 +}
 +
 +static bool
@@ -181,9 +198,9 @@ new file mode 100644
 +	char version[26], built[26];
 +
 +	mbox = ml_io_map(MBOX_PA, 0x1000);
-+	sram = ml_io_map(SRAM_PA + SRAM_FIRST, SRAM_SIZE - SRAM_FIRST);
++	sram = ml_io_map(SRAM_PA, SRAM_SIZE);   /* the whole SRAM (see the header) */
 +	if (mbox == 0 || sram == 0) {
-+		printf("SWEET ACPM: cannot map the mailbox (%#lx) or the APM's SRAM (%#lx)\n", MBOX_PA, SRAM_PA + SRAM_FIRST);
++		printf("SWEET ACPM: cannot map the mailbox (%#lx) or the APM's SRAM (%#lx)\n", MBOX_PA, SRAM_PA);
 +		return false;
 +	}
 +	if (!printable(INITDATA + ID_BUILD, 25)) {
@@ -386,14 +403,28 @@ new file mode 100644
 +}
 +
 +#endif /* DREAMLTE */
-diff --git bsd/dev/sweet_mali.c bsd/dev/sweet_mali.c
+diff --git a/bsd/dev/sweet_mali.c b/bsd/dev/sweet_mali.c
 new file mode 100644
+index 0000000..b0a9a51
 --- /dev/null
 +++ b/bsd/dev/sweet_mali.c
-@@ -0,0 +1,515 @@
+@@ -0,0 +1,654 @@
 +/*
-+ * The GPU of the Galaxy S8 (dreamlte, Exynos 8895), a Mali-G71 MP20, brought up from the kernel step by step. Only
-+ * with boot-arg mali=N: every address below belongs to this phone, and nothing is touched without it.
++ * The GPU of the Galaxy S8 and S8+ (dreamlte, dream2lte; Exynos 8895), a Mali-G71 MP20, brought up from the kernel step
++ * by step. Only with boot-arg mali=N: every address below belongs to these phones, and nothing is touched without it.
++ *
++ * THE S8+ (2026-12). The SM-G955F's own stock device tree, read from the phone under TWRP, agrees with every value the
++ * header below takes from the S8's downstream kernel: mali@13900000 (0x5000), interrupts SPI 60/61/59 (JOB, MMU, GPU),
++ * pd-g3d with gpu_pmu_status_reg_offset 0x40E4 and mask 0xF, gpu_default_voltage 800000 uV, gpu_dvfs_start_clock and
++ * gpu_min_clock 260 MHz, gpu_max_clock 546 MHz. The working Linux port to the S8+
++ * (github.com/proshiv85-byte/dream2lte-mainline, patch 0008: panfrost + Mesa, OpenGL ES 3.1) leaves the G3D power
++ * domain on as S-Boot leaves it and never touches CMU_G3D; it changes the GPU's clock and voltage only through the APM
++ * firmware (ACPM DVFS, which needs a firmware plugin this kernel does not load). So here too: a domain S-Boot left on
++ * is used as it is, CMU_G3D is only read (and only while the domain is on), and the one write before the GPU is first
++ * read is BUCK6 through ACPM's PMIC channel, the same firmware path mainline uses for every PMIC access
++ * (i2c-exynos-acpm-pmic). HakiOS's S9+ port found S-Boot's rail too low for its GPU (the SoC hung on the first GPU
++ * access, github.com/danstronics/ios-s9plus-exynos, hakios.mali.c); raising BUCK6 to this board's own default before
++ * step 4 is that lesson. Step 7 (a first job) is HakiOS's run_write_job(), adapted.
 + *
 + * WHERE THIS COMES FROM. Adapted from HakiOS's Exynos 9810 (Galaxy S9+) Mali driver
 + * (github.com/danstronics/ios-s9plus-exynos, core/drivers/gpu/hakios.mali.c), itself under the Apple Public Source
@@ -440,22 +471,22 @@ new file mode 100644
 + *                phone's device tree caps vdd_g3d at 850 mV (0x58), not the 9810's 950 mV (0x68)
 + *   coherency    none: same as the 9810 port; COHERENCY_ENABLE = 31 after every reset
 + *
-+ * WHAT IS LEFT OUT OF THIS FIRST PASS, compared to the 9810 port: only steps 1-6 (look, power, dtzpc, GPU_ID, reset,
-+ * cores) are here. Steps 7-9 (a test job in identity mode, a test job through the GPU's own page tables, and serving
-+ * HakiosMali/an IOKit client) are NOT yet ported: they need the GPU's own MMU/page-table code and the IOKit service
-+ * side (iokit/Kernel/hakios.mali.cpp in the reference, with no dreamlte equivalent yet), which is real additional
-+ * work, not just address substitution, and is left for a second pass once steps 1-6 are shown to actually bring the
-+ * GPU up on this phone.
++ * WHAT IS LEFT OUT, compared to the 9810 port: steps 1-7 (look, power, dtzpc, GPU_ID, reset, cores, a job in identity
++ * mode) are here. Steps 8-9 (a job through the GPU's own page tables, and serving HakiosMali, the IOKit service Mesa's
++ * panfrost draws through) are not yet ported: they need the GPU page-table code and the IOKit side
++ * (drivers/gpu/hakios.mali.cpp in the reference), and Mesa itself built for iOS with HakiOS's DRM shim. They come after
++ * step 7 has been seen to work on a phone.
 + *
 + * Boot-args:
-+ *   mali=N           the first N of the GPU's six steps here (6: all of them, then left idle -- no step 9 yet);
++ *   mali=N           the first N of the GPU's seven steps here (7: all of them, then left idle -- no step 9 yet);
 + *                     0 or none: left alone
 + *   mali_acpm=0      the rail not raised: the GPU is touched at the boot's voltage (a test only; likely hangs the
 + *                     SoC exactly as the 9810 port found, if the Exynos family's behavior here carries over)
 + *   mali_uv=UV       BUCK6 target in microvolts, 300000..850000 in 6250-uV steps (default 800000, this board's
 + *                     device-tree gpu_default_voltage)
 + *
-+ * Status: written, not yet run on the phone. The register-level facts above come from the real downstream kernel
++ * Status: not yet run on a phone. (Until 2026-12 this file never reached a kernel: CI's `git apply` rejected
++ * 0128 as malformed and skipped it, as it did 0125-0127.) The register-level facts above come from the real downstream kernel
 + * source and from the 9810 port's own hardware testing; the two specifically flagged as ASSUMED (PLL_CON2_PLL_G3D,
 + * DIV_CLK_G3D_BUSD) and the missing DTZPC address have not themselves been tested on this phone.
 + */
@@ -467,6 +498,7 @@ new file mode 100644
 +#include <pexpert/pexpert.h>
 +#include <sys/systm.h>
 +#include <pexpert/arm64/board_config.h>
++#include <vm/vm_kern.h>
 +
 +#if defined(DREAMLTE)
 +
@@ -474,6 +506,8 @@ new file mode 100644
 +extern bool sweet_acpm_init(void);
 +extern int sweet_acpm_pmic_read(uint32_t reg, uint8_t *value);
 +extern int sweet_acpm_pmic_write(uint32_t reg, uint8_t value);
++extern uint64_t kvtophys(vm_offset_t va);
++extern void FlushPoC_DcacheRegion(vm_offset_t va, unsigned length);
 +
 +#define PMU_PHYS                0x16480000UL     /* PMU_ALIVE: the same block SweetCPU.cpp maps for the CPU cores */
 +#define PMU_SIZE                0x10000
@@ -519,7 +553,7 @@ new file mode 100644
 +static uint8_t b6out_target;
 +
 +static vm_offset_t pmu, cmu_g3d, mali;
-+static uint32_t reached, gpu_id, shader_mask, l2_mask, step;
++static uint32_t reached, gpu_id, shader_mask, l2_mask, mmu_features, step;
 +static bool powered_here, acpm_ok, rail_changed, b6out_known;
 +static uint8_t b6out_found;
 +
@@ -594,6 +628,36 @@ new file mode 100644
 +#define L2_MMU_LIMIT_EXTERNAL (0xfu << 24)
 +#define RESET_WAIT_US       100000
 +#define CORES_WAIT_US       50000
++
++/* step 7: one job (HakiOS's run_write_job(); panfrost_regs.h) */
++#define JOB_INT_RAWSTAT     0x1000
++#define JOB_INT_CLEAR       0x1004
++#define JOB_INT_MASK        0x1008
++#define JS1                 0x1880      /* job slot 1 */
++#define JS_STATUS           0x24
++#define JS_HEAD_NEXT_LO     0x40
++#define JS_HEAD_NEXT_HI     0x44
++#define JS_AFFINITY_NEXT_LO 0x50
++#define JS_AFFINITY_NEXT_HI 0x54
++#define JS_CONFIG_NEXT      0x58
++#define JS_COMMAND_NEXT     0x60
++#define JS_CONFIG           ((3u << 8) | (3u << 12) | (8u << 16))  /* AS 0, caches flushed both ends */
++#define AS0                 0x2400
++#define AS_TRANSTAB_LO      0x00
++#define AS_TRANSTAB_HI      0x04
++#define AS_MEMATTR_LO       0x08
++#define AS_MEMATTR_HI       0x0c
++#define AS_COMMAND          0x18
++#define AS_FAULTSTATUS      0x1c
++#define AS_STATUS           0x28
++#define AS_ACTIVE           1u
++#define AS_WAIT_US          50000
++#define AS_TRANSCFG_LO      0x30
++#define AS_TRANSCFG_HI      0x34
++#define TRANSCFG_IDENTITY   2u
++#define JOB_WAIT_US         100000
++#define PA_BITS_NEEDED      36u         /* the job's page is in the 0x880000000 bank */
++#define JOB_VALUE           0xc0ffee71u
 +
 +static bool
 +gpu_reset(void)
@@ -684,6 +748,20 @@ new file mode 100644
 +	return false;
 +}
 +
++/* PLL_CON0: S [2:0], P [13:8], M [25:16]; 26 MHz x M / (P x 2^S). */
++static void
++pll_say(const char *when)
++{
++	uint32_t con0 = rd(cmu_g3d, PLL_CON0);
++	uint32_t m = (con0 >> 16) & 0x3ff, p = (con0 >> 8) & 0x3f, s = con0 & 7;
++	uint64_t khz = p ? 26000ull * m / ((uint64_t)p << s) : 0;
++
++	printf("SWEET MALI: CMU_G3D %s: +0x100 %#x, PLL_CON0 %#x (M %u P %u S %u: %llu MHz, %s%s), PLL_CON2 %#x, "
++	    "MUX_CLK_G3D_BUSD %#x, DIV_CLK_G3D_BUSP %#x\n", when, rd(cmu_g3d, MUX_G3D_USER), con0, m, p, s, khz / 1000,
++	    (con0 & PLL_ENABLE) ? "enabled" : "NOT enabled", (con0 & PLL_STABLE) ? ", stable" : "", rd(cmu_g3d, PLL_CON2),
++	    rd(cmu_g3d, MUX_CLK_G3D_BUSD), rd(cmu_g3d, DIV_CLK_G3D_BUSP));
++}
++
 +/* ---- the steps ---- */
 +
 +static bool
@@ -703,9 +781,11 @@ new file mode 100644
 +	status = rd(pmu, PMU_G3D_STATUS);
 +	printf("SWEET MALI: 1: G3D configuration %#x, status %#x: the domain is %s\n", rd(pmu, PMU_G3D_CONFIGURATION),
 +	    status, (status & G3D_ON) == G3D_ON ? "on" : (status & G3D_ON) == 0 ? "off" : "NEITHER ON NOR OFF");
-+	printf("SWEET MALI: 1: CMU_G3D +0x100 %#x, PLL_CON0 %#x, PLL_CON2 %#x, MUX_CLK_G3D_BUSD %#x, DIV_CLK_G3D_BUSP %#x\n",
-+	    rd(cmu_g3d, MUX_G3D_USER), rd(cmu_g3d, PLL_CON0), rd(cmu_g3d, PLL_CON2), rd(cmu_g3d, MUX_CLK_G3D_BUSD),
-+	    rd(cmu_g3d, DIV_CLK_G3D_BUSP));
++	if ((status & G3D_ON) == G3D_ON) {
++		pll_say("as found");
++	} else {
++		printf("SWEET MALI: 1: CMU_G3D not read while the domain is off (it may be inside it)\n");
++	}
 +	printf("SWEET MALI: 1: the GPU's own registers are not read before step 2 has raised its supply\n");
 +	if (mali_acpm && (acpm_ok = sweet_acpm_init())) {
 +		b6out_known = rail_read("as found", &b6out_found);
@@ -746,12 +826,13 @@ new file mode 100644
 +			return false;
 +		}
 +	}
-+	/* the clock: PLL_G3D left as S-Boot set it (no 8895 rate table yet -- see this file's header) */
-+	if ((rd(cmu_g3d, PLL_CON0) & (PLL_ENABLE | PLL_STABLE)) != (PLL_ENABLE | PLL_STABLE)) {
-+		printf("SWEET MALI: 2: PLL_G3D does not run (PLL_CON0 %#x): the GPU would have no clock\n", rd(cmu_g3d, PLL_CON0));
-+		return false;
-+	}
 +	if (status == G3D_ON) {
++		/* the clock: PLL_G3D left as S-Boot set it (no 8895 rate table yet -- see this file's header) */
++		if ((rd(cmu_g3d, PLL_CON0) & (PLL_ENABLE | PLL_STABLE)) != (PLL_ENABLE | PLL_STABLE)) {
++			printf("SWEET MALI: 2: PLL_G3D does not run (PLL_CON0 %#x): the GPU would have no clock\n",
++			    rd(cmu_g3d, PLL_CON0));
++			return false;
++		}
 +		printf("SWEET MALI: 2: the domain is on already: no power-on; it is left on whatever happens\n");
 +		return true;
 +	}
@@ -817,6 +898,9 @@ new file mode 100644
 +	l2_mask = rd(mali, L2_PRESENT);
 +	as_present = rd(mali, GPU_AS_PRESENT);
 +	js_present = rd(mali, GPU_JS_PRESENT);
++	mmu_features = rd(mali, GPU_MMU_FEATURES);
++	printf("SWEET MALI: 4: MMU_FEATURES %#x: %u bits of GPU address, %u of physical address\n", mmu_features,
++	    mmu_features & 0xff, (mmu_features >> 8) & 0xff);
 +	printf("SWEET MALI: 4: shader cores %#x (%u of them; above bit 31 %#x; the known-good dreamlte mask is 0x17771777), "
 +	    "tiler %#x, L2 %#x; address spaces %#x, job slots %#x\n", shader_mask, __builtin_popcount(shader_mask),
 +	    shaders_hi, tiler, l2_mask, as_present, js_present);
@@ -860,6 +944,78 @@ new file mode 100644
 +	return true;
 +}
 +
++static void
++as0_update(uint64_t transtab, uint32_t transcfg)
++{
++	(void)wait_for(mali, AS0 + AS_STATUS, AS_ACTIVE, 0, AS_WAIT_US);   /* no command while one runs (panfrost) */
++	wr(mali, AS0 + AS_TRANSTAB_LO, (uint32_t)transtab);
++	wr(mali, AS0 + AS_TRANSTAB_HI, (uint32_t)(transtab >> 32));
++	wr(mali, AS0 + AS_TRANSCFG_LO, transcfg);
++	wr(mali, AS0 + AS_TRANSCFG_HI, 0);
++	wr(mali, AS0 + AS_MEMATTR_LO, 0x88888888u);     /* write-back, the GPU's own caches */
++	wr(mali, AS0 + AS_MEMATTR_HI, 0x88888888u);
++	wr(mali, AS0 + AS_COMMAND, 1);                  /* update */
++	(void)wait_for(mali, AS0 + AS_STATUS, AS_ACTIVE, 0, AS_WAIT_US);
++}
++
++/*
++ * 7: the smallest job there is, in a page of the kernel's own: a job header saying "write value" (type 2, 64-bit
++ * descriptors, job index 1) and its payload -- where (the same page + 0x800), a 32-bit immediate, the value. Address
++ * space 0 in identity mode, so the GPU's address of the page is its physical one. The processor's caches are cleaned
++ * either side: the GPU does not look into them (COHERENCY_ENABLE = none).
++ */
++static bool
++step_job(void)
++{
++	vm_offset_t page = 0;
++	volatile uint32_t *job, *target;
++	uint64_t gpu;
++	bool ok;
++
++	if (((mmu_features >> 8) & 0xff) < PA_BITS_NEEDED) {
++		printf("SWEET MALI: 7: %u bits of physical address: the kernel's memory (0x880000000 on) is out of reach\n",
++		    (mmu_features >> 8) & 0xff);
++		return false;
++	}
++	if (kmem_alloc(kernel_map, &page, PAGE_SIZE, KMA_KOBJECT | KMA_ZERO | KMA_DATA, VM_KERN_MEMORY_IOKIT) !=
++	    KERN_SUCCESS) {
++		printf("SWEET MALI: 7: no page for the job\n");
++		return false;
++	}
++	gpu = kvtophys(page);
++	job = (volatile uint32_t *)page;
++	target = (volatile uint32_t *)(page + 0x800);
++	printf("SWEET MALI: 7: address space 0 in identity mode; a write-value job on slot 1 at %#llx\n", gpu);
++	as0_update(0, TRANSCFG_IDENTITY);
++	job[4] = (2u << 1) | 1u | (1u << 16);   /* write value; 64-bit pointers; job index 1 */
++	job[8] = (uint32_t)(gpu + 0x800);
++	job[9] = (uint32_t)((gpu + 0x800) >> 32);
++	job[10] = 6;                            /* a 32-bit immediate */
++	job[12] = JOB_VALUE;
++	FlushPoC_DcacheRegion(page, PAGE_SIZE);
++
++	wr(mali, JOB_INT_MASK, 0);
++	wr(mali, JOB_INT_CLEAR, 0xffffffffu);
++	wr(mali, JS1 + JS_HEAD_NEXT_LO, (uint32_t)gpu);
++	wr(mali, JS1 + JS_HEAD_NEXT_HI, (uint32_t)(gpu >> 32));
++	wr(mali, JS1 + JS_AFFINITY_NEXT_LO, shader_mask);
++	wr(mali, JS1 + JS_AFFINITY_NEXT_HI, 0);
++	wr(mali, JS1 + JS_CONFIG_NEXT, JS_CONFIG);
++	wr(mali, JS1 + JS_COMMAND_NEXT, 1);     /* start */
++	(void)wait_for(mali, JOB_INT_RAWSTAT, (1u << 1) | (1u << 17), 1u << 1, JOB_WAIT_US);
++
++	FlushPoC_DcacheRegion(page, PAGE_SIZE);
++	ok = *target == JOB_VALUE;
++	printf("SWEET MALI: 7: job interrupts %#x, slot status %#x, MMU fault %#x, job status %#x, the word %#x%s\n",
++	    rd(mali, JOB_INT_RAWSTAT), rd(mali, JS1 + JS_STATUS), rd(mali, AS0 + AS_FAULTSTATUS), job[0], *target,
++	    ok ? " -- THE GPU RAN IT" : " -- NOT WRITTEN");
++	wr(mali, JOB_INT_CLEAR, 0xffffffffu);
++	if (ok) {
++		kmem_free(kernel_map, page, PAGE_SIZE);
++	}       /* else kept: a job that did not finish may still write into it */
++	return ok;
++}
++
 +static const struct {
 +	const char *name;
 +	bool (*make)(void);
@@ -870,6 +1026,7 @@ new file mode 100644
 +	{ "GPU_ID and what the GPU has", step_gpu },
 +	{ "a reset", step_reset },
 +	{ "the cores", step_cores },
++	{ "a job in identity mode", step_job },
 +};
 +#define STEPS ((uint32_t)(sizeof(steps) / sizeof(steps[0])))
 +
@@ -906,30 +1063,22 @@ new file mode 100644
 +}
 +
 +#endif /* DREAMLTE */
-diff --git bsd/conf/files bsd/conf/files
---- a/bsd/conf/files
-+++ b/bsd/conf/files
-@@ bsd/dev/a5xelte_touch.c
- bsd/dev/a5xelte_emmc.c			standard
- bsd/dev/a5xelte_keys.c			standard
- bsd/dev/a5xelte_touch.c			standard
-+bsd/dev/sweet_acpm.c			standard
-+bsd/dev/sweet_mali.c			standard
- bsd/dev/sweet_sample.c			standard
-diff --git iokit/bsddev/IOKitBSDInit.cpp iokit/bsddev/IOKitBSDInit.cpp
+diff --git a/iokit/bsddev/IOKitBSDInit.cpp b/iokit/bsddev/IOKitBSDInit.cpp
+index b6ba676..f17939b 100644
 --- a/iokit/bsddev/IOKitBSDInit.cpp
 +++ b/iokit/bsddev/IOKitBSDInit.cpp
-@@ IOFindBSDRoot externs
- extern boolean_t cpuid_vmm_present(void);
- #if defined(ARM64_BOARD_CONFIG_A5XELTE)
+@@ -71,6 +71,10 @@ extern boolean_t cpuid_vmm_present(void);
  extern void a5xelte_emmc_probe(void);
  extern void a5xelte_keys_init(void);
  extern void a5xelte_touch_probe(void);
++#include <pexpert/arm64/board_config.h>   /* DREAMLTE (A5XELTE.h) */
 +#if defined(DREAMLTE)
 +extern void sweet_mali_probe(void);     /* bsd/dev/sweet_mali.c; boot-arg mali=N, default off */
 +#endif
  #endif
-@@ IOFindBSDRoot a5xelte probe calls
+ 
+ #define ROUNDUP(a, b) (((a) + ((b) - 1)) & (~((b) - 1)))
+@@ -774,6 +778,9 @@ IOFindBSDRoot( char * rootName, unsigned int rootNameSize,
  #if defined(ARM64_BOARD_CONFIG_A5XELTE)
  	a5xelte_keys_init();
  	a5xelte_touch_probe();
