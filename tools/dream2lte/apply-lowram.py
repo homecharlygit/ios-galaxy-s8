@@ -69,7 +69,13 @@ SECURITY_READ_ONLY_LATE(uint64_t) sweet_lowram_seen[3]; /* magic, count, first b
 static uint64_t
 sweet_lowram_read(boot_args *args)
 {
-	const struct sweet_lowram_table *t = (const struct sweet_lowram_table *)((uintptr_t)args + 0x800);
+	/*
+	 * Not args + 0x800: arm_init() copied the struct into const_boot_args.
+	 * The loader's boot_args page is the last one below topOfKernelData
+	 * (a physical address), still in start.s's mapping of the kernel.
+	 */
+	const struct sweet_lowram_table *t = (const struct sweet_lowram_table *)
+	    (args->topOfKernelData - 0x800 - gPhysBase + gVirtBase);
 	uint32_t on = 0, n;
 	uint64_t span = 0;
 
