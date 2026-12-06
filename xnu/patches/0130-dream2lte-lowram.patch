@@ -1,3 +1,42 @@
+diff --git a/bsd/dev/a5xelte_touch.c b/bsd/dev/a5xelte_touch.c
+index 1395900..a8ef540 100644
+--- a/bsd/dev/a5xelte_touch.c
++++ b/bsd/dev/a5xelte_touch.c
+@@ -1128,12 +1128,33 @@ sweet_panic_twrp(void)
+ 	}
+ }
+ 
++extern unsigned int vm_page_free_count;
++extern uint32_t vm_page_pages;
++extern unsigned int sweet_lowram_count;
++extern uint64_t sweet_lowram_bytes;
++
++static void
++s8mem(void)
++{
++	printf("S8 MEM: max_mem %llu MiB, VM pages %u (%llu MiB), free %u (%llu MiB), low banks %u ranges %llu MiB\n",
++	    max_mem >> 20, vm_page_pages, ((uint64_t)vm_page_pages * PAGE_SIZE) >> 20,
++	    vm_page_free_count, ((uint64_t)vm_page_free_count * PAGE_SIZE) >> 20,
++	    sweet_lowram_count, sweet_lowram_bytes >> 20);
++}
++
+ static void
+ s8twrp_thread(void *arg, wait_result_t result)
+ {
+ 	(void)arg;
+ 	(void)result;
+-	delay_for_interval(s8twrp_secs, NSEC_PER_SEC);
++	if (s8twrp_secs > 60) {
++		delay_for_interval(60, NSEC_PER_SEC);
++		s8mem();
++		delay_for_interval(s8twrp_secs - 60, NSEC_PER_SEC);
++	} else {
++		delay_for_interval(s8twrp_secs, NSEC_PER_SEC);
++	}
++	s8mem();
+ 	printf("S8 TWRP: %u s are over: rebooting into TWRP in 12 s\n", s8twrp_secs);
+ 	delay_for_interval(12, NSEC_PER_SEC);
+ 	vm_offset_t pmu = ml_io_map(S8_PMU_PA, 0x1000);
 diff --git a/osfmk/arm/pmap/pmap.c b/osfmk/arm/pmap/pmap.c
 index 96c0341..82c4a7d 100644
 --- a/osfmk/arm/pmap/pmap.c

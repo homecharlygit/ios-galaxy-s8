@@ -240,3 +240,41 @@ edit('osfmk/arm/pmap/pmap.c', [
      '\t_vm_object_allocate(mem_size, pmap_object);\n'
      '#endif\n', 1),
 ])
+
+# Proof in the log: the memory totals 60 s after boot and before the TWRP timer's
+# reset (the kernel's boot lines leave the 4 MiB console ring in a long boot).
+edit('bsd/dev/a5xelte_touch.c', [
+    ('static void\n'
+     's8twrp_thread(void *arg, wait_result_t result)\n'
+     '{\n'
+     '\t(void)arg;\n'
+     '\t(void)result;\n'
+     '\tdelay_for_interval(s8twrp_secs, NSEC_PER_SEC);\n',
+     'extern unsigned int vm_page_free_count;\n'
+     'extern uint32_t vm_page_pages;\n'
+     'extern unsigned int sweet_lowram_count;\n'
+     'extern uint64_t sweet_lowram_bytes;\n'
+     '\n'
+     'static void\n'
+     's8mem(void)\n'
+     '{\n'
+     '\tprintf("S8 MEM: max_mem %llu MiB, VM pages %u (%llu MiB), free %u (%llu MiB), low banks %u ranges %llu MiB\\n",\n'
+     '\t    max_mem >> 20, vm_page_pages, ((uint64_t)vm_page_pages * PAGE_SIZE) >> 20,\n'
+     '\t    vm_page_free_count, ((uint64_t)vm_page_free_count * PAGE_SIZE) >> 20,\n'
+     '\t    sweet_lowram_count, sweet_lowram_bytes >> 20);\n'
+     '}\n'
+     '\n'
+     'static void\n'
+     's8twrp_thread(void *arg, wait_result_t result)\n'
+     '{\n'
+     '\t(void)arg;\n'
+     '\t(void)result;\n'
+     '\tif (s8twrp_secs > 60) {\n'
+     '\t\tdelay_for_interval(60, NSEC_PER_SEC);\n'
+     '\t\ts8mem();\n'
+     '\t\tdelay_for_interval(s8twrp_secs - 60, NSEC_PER_SEC);\n'
+     '\t} else {\n'
+     '\t\tdelay_for_interval(s8twrp_secs, NSEC_PER_SEC);\n'
+     '\t}\n'
+     '\ts8mem();\n', 1),
+])
