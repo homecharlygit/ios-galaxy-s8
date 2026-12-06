@@ -336,6 +336,29 @@ index 437adb1..f34b6a3 100644
  	if (debug_boot_arg & DB_REBOOT_ALWAYS) {
  		kdp_machine_reboot_type(kPEPanicRestartCPU, debugger_panic_options);
  	}
+diff --git a/osfmk/vm/vm_compressor.c b/osfmk/vm/vm_compressor.c
+index 1e7ca07..4ee4668 100644
+--- a/osfmk/vm/vm_compressor.c
++++ b/osfmk/vm/vm_compressor.c
+@@ -27,6 +27,9 @@
+  */
+ 
+ #include <vm/vm_compressor.h>
++#if defined(__arm64__)
++#include <pexpert/arm64/board_config.h>   /* DREAMLTE */
++#endif
+ 
+ #if CONFIG_PHANTOM_CACHE
+ #include <vm/vm_phantom_cache.h>
+@@ -811,7 +814,7 @@ vm_compressor_set_size(void)
+ 	compressor_pool_max_size = C_SEG_MAX_LIMIT;
+ 	compressor_pool_max_size *= c_seg_bufsize;
+ 
+-#if XNU_TARGET_OS_OSX
++#if XNU_TARGET_OS_OSX && !defined(DREAMLTE)
+ 
+ 	if (vm_compression_limit == 0) {
+ 		if (max_mem <= (4ULL * 1024ULL * 1024ULL * 1024ULL)) {
 diff --git a/pexpert/arm/pe_serial.c b/pexpert/arm/pe_serial.c
 index 9530f4d..5656804 100644
 --- a/pexpert/arm/pe_serial.c

@@ -351,6 +351,27 @@ edit('bsd/dev/a5xelte_touch.c', [
      '\tif (!s8ts_cmd_read(0x55, b, 1) || b[0] != 0x20) {     /* BOOT_STATUS */\n', 1),
 ])
 
+# ---- RAM: the compressor's kernel VA as on iOS, so the whole 2 GiB bank fits ----
+# The kernel is built with the macOS VM policy, which reserves 16 x RAM of
+# kernel VA for the compressor pool: 32 GiB at 2 GiB of RAM, which with the
+# 24 GiB zone map did not fit (S8 boot 1: kmem_range_init, claim
+# "compressor"). iOS sizes the pool at RAM.
+edit('osfmk/vm/vm_compressor.c', [
+    ('#include <vm/vm_compressor.h>\n',
+     '#include <vm/vm_compressor.h>\n'
+     '#if defined(__arm64__)\n'
+     '#include <pexpert/arm64/board_config.h>   /* DREAMLTE */\n'
+     '#endif\n', 1),
+    ('#if XNU_TARGET_OS_OSX\n'
+     '\n'
+     '\tif (vm_compression_limit == 0) {\n'
+     '\t\tif (max_mem <= (4ULL * 1024ULL * 1024ULL * 1024ULL)) {\n',
+     '#if XNU_TARGET_OS_OSX && !defined(DREAMLTE)\n'
+     '\n'
+     '\tif (vm_compression_limit == 0) {\n'
+     '\t\tif (max_mem <= (4ULL * 1024ULL * 1024ULL * 1024ULL)) {\n', 1),
+])
+
 # ---- a panic with twrp_next=1 resets into TWRP (sweet_panic_twrp above) ----
 edit('osfmk/kern/debug.c', [
     ('#include <pexpert/device_tree.h>\n',

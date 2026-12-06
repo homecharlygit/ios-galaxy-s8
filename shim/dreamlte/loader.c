@@ -419,8 +419,11 @@ uint64_t dl_main(uintptr_t dtb, uint64_t el, uint64_t sctlr)
 	 * (TWRP's Linux after `adb reboot`, partly decayed after a forced
 	 * reboot). XNU 6 hung right after its version line, in
 	 * vm_mem_bootstrap, depending on how the phone was rebooted. */
+	/* The first 512 MiB (where the kernel and its bootstrap allocations
+	 * are): with the MMU off these stores are uncached, so all 2 GiB
+	 * would cost many seconds. XNU zero-fills the pages it hands out. */
 	out("zeroing XNU RAM...\n");
-	zero(p->phys_base, p->mem_size);
+	zero(p->phys_base, p->mem_size < 0x20000000UL ? p->mem_size : 0x20000000UL);
 	out("zeroed\n");
 
 	for (uint64_t i = 0; i < nsegs; i++) {

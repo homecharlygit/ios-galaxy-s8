@@ -21,9 +21,12 @@ import adt
 import mkadt
 
 DRAM_BASE = 0x880000000
-# 512 MiB, the A5XELTE-proven size: with the whole 2 GiB bank the first S8
-# boot panicked in kmem_range_init (kernel VA claims in the 39-bit 4K layout).
-DRAM_SIZE = 0x20000000
+# The whole 2 GiB bank (free of firmware carve-outs on the S8 and the S8+).
+# The first S8 boot with it panicked in kmem_range_init, claim "compressor":
+# the macOS VM policy reserved 16 x RAM of kernel VA for the compressor pool.
+# 0129 gives DREAMLTE the iOS policy (pool = RAM); until then it was 512 MiB.
+# DRAM_SIZE env var overrides (e.g. 0x20000000 for the old size).
+DRAM_SIZE = int(os.environ.get('DRAM_SIZE', '0x80000000'), 0)
 FB_PHYS, FB_W, FB_H = 0xcc000000, 1440, 2960
 TIMEBASE = 26000000
 
