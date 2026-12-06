@@ -389,10 +389,10 @@ index 0000000..252613c
 +#endif /* DREAMLTE */
 diff --git a/bsd/dev/sweet_mali.c b/bsd/dev/sweet_mali.c
 new file mode 100644
-index 0000000..91d9cd7
+index 0000000..fb7f0af
 --- /dev/null
 +++ b/bsd/dev/sweet_mali.c
-@@ -0,0 +1,840 @@
+@@ -0,0 +1,841 @@
 +/*
 + * The GPU of the Galaxy S8 and S8+ (dreamlte, dream2lte; Exynos 8895), a Mali-G71 MP20, brought up from the kernel step
 + * by step. Only with boot-arg mali=N: every address below belongs to these phones, and nothing is touched without it.
@@ -472,7 +472,8 @@ index 0000000..91d9cd7
 + * ACPM's PMIC channel reads BUCK6 at 0x36 (637 mV) and sets it to 0x50 (800 mV); GPU_ID 0x60a00001, MMU_FEATURES
 + * 0x2830 (48 bits of GPU address, 40 physical), shader cores 0x17771777 (20), tiler 1, L2 1, 8 address spaces, 3 job
 + * slots; reset and power-up complete; a write-value job on slot 1 in identity mode wrote its word (job status DONE, no
-+ * MMU fault). Step 8 had not yet run on a phone when it was written. CMU_G3D has holes: a read of one is a synchronous
++ * MMU fault). Step 8 passes too (boot s8p-t8): four levels, AS_TRANSCFG 0x10001c6, the job at GPU address 0x100000
++ * wrote its word with no MMU fault. CMU_G3D has holes: a read of one is a synchronous
 + * external abort (boot s8p-t5), so only the named registers are read. The DTZPC and the two ASSUMED registers were not
 + * needed: the domain was already on, so steps 2-3 never write CMU_G3D.
 + */

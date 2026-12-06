@@ -22,6 +22,10 @@ This project ports Apple's open-source XNU kernel (xnu-8796, the iOS 16 generati
 | Touch | S6SY761 on `hsi2c_23`: the loader powers its rails (S2MPS17 LDO34/35 over SPEEDY), a polled kernel driver feeds HID touch events; taps and swipes reach SpringBoard |
 | Logs | No need to film the screen: loader and kernel log in ramoops (pmsg) plus a 4 MiB ring at the end of USERDATA, read from TWRP |
 
+## Galaxy S8+ (SM-G955F, branch `dream2lte`)
+
+The same loader and kernel also boot the S8+ to SpringBoard. The loader recognizes the phone and passes `dream2=1`, which selects its touch controller (STM FTS8), log zone and battery capacity. The S8+ work also brings up the **Mali-G71 from XNU**: it raises the GPU rail through the APM firmware (ACPM), resets the GPU, powers its 20 cores, and runs GPU jobs in identity mode and through the GPU's own page tables. Mesa/panfrost on iOS is the next phase. Details, test boots and tools: [DREAM2LTE_PROGRESS.md](DREAM2LTE_PROGRESS.md).
+
 ## Known bugs
 
 - **Very slow and laggy.** All rendering is on the CPU, there is no GPU. About 15 minutes to the lock screen on one core.
