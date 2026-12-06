@@ -11,6 +11,7 @@ APSL 2.0). This file keeps what was seen on the phone separate from plans.
 
 | Area | State on the S8+ |
 | --- | --- |
+| RAM | 2 GiB (the whole high bank; was 512 MiB). The low banks need a sparse-memory pmap; see RAM |
 | Boot | Same loader and kernel as the S8. The loader recognizes the S8+ from S-Boot's bootargs (`SM-G955` / `dream2lte`) and passes `dream2=1` |
 | iOS | Boots to SpringBoard (boot s8p-t1, 4 cores) |
 | Logs | Loader and kernel log into TWRP's 16 KiB pmsg zone at `0x92004000` (the S8's zone is elsewhere). The 4 MiB ring at the end of USERDATA works as on the S8 |
@@ -32,6 +33,33 @@ tools/dream2lte/pull-log.sh NAME                                # after it is ba
 - `twrp_next=1`: any warm reset after this boot starts TWRP. The PMU's INFORM3 is set to `0x12345674`. A kernel panic also resets into TWRP. A long-press forced restart does not keep INFORM3. To reach TWRP after one, hold Vol-Down + Power, then Vol-Up + Bixby + Power.
 - `twrp_after=N`: N seconds after IOKit starts, plus 12 s for the log flush, the phone resets into TWRP. Test boots return on their own.
 - XNU uses the first occurrence of each boot-arg. To change a default, pass `DEFAULTS="..."` with the whole set.
+
+## RAM
+
+XNU now gets the **whole 2 GiB bank at 0x880000000**. It used to get 512 MiB of it. This applies to the S8 and the S8+: `tools/mkadt_dreamlte.py`, and `DRAM_SIZE=0x20000000` restores the old size. Two fixes made the 2 GiB boot work:
+
+- **Compressor VA.** This kernel is built with the macOS VM policy, which reserves 16× RAM of kernel VA for the compressor pool. At 2 GiB that is 32 GiB, which together with the 24 GiB zone map did not fit: the S8's first 2 GiB boot panicked in `kmem_range_init`, claim "compressor". DREAMLTE now sizes the pool as iOS does (pool = RAM). The fix is in 0129.
+- **Commpage text slot.** `pmap_create_commpages` puts the commpage text at a random 4 KiB slot. With 16 KiB software pages over 4 KiB hardware pages, 3 slots in 4 panic in `write_pte_fast` ("PTE write is unaligned"). Boots s8p-t9 and t10 drew slots 193 and 189; the 512 MiB boots happened to draw aligned ones. The slot is now rounded to a whole software page (0129).
+
+- **16 KiB kernel pages.** Above 1 GiB, XNU's `arm_init` selects 16 KiB kernel pages (`PAGE_SHIFT_CONST = PAGE_MAX_SHIFT`); at 512 MiB it used the 4 KiB hardware pages. Each VM page is now 4 hardware PTEs. Boot s8p-t10: `vm_page_bootstrap` 127926 free + 3146 wired pages, `mem_sz` 0x7d4b4000 (about 2004 MiB). At 512 MiB it was 118652 + 12420 pages of 4 KiB.
+
+Boot s8p-t11 (2 GiB, 4 CPUs, mali=8) ran SpringBoard for the whole 15 minutes and returned to TWRP on the timer. The same background daemons crash-loop as at 512 MiB (an existing problem); SpringBoard did not crash.
+
+The loader still zeroes only the first 512 MiB. With the MMU off these are uncached stores, and XNU zero-fills the pages it hands out.
+
+**The rest of the 4 GiB** is in two low banks, which TWRP's device tree lists:
+
+| Bank | Size | Firmware reservations inside it |
+| --- | --- | --- |
+| `0x80000000-0xbc7fffff` | 968 MiB | dram_test, TIMA (2 MiB at 0xb1000000), TWRP's ramoops (0x92000000), S-Boot's DTB/loader area |
+| `0xc0000000-0xffffffff` | 1 GiB | seclog, camera (228 MiB), secure_camera, abox, ION pools, modem (144 MiB), cp_ram_logging, gnss, plus the framebuffer at 0xcc000000 |
+
+Together they hold roughly 1.3–1.5 GiB that Linux can use. XNU's ARM pmap manages one contiguous physical range and indexes every per-page table by `pa - gPhysBase`. Adding the low banks therefore needs a sparse-memory pmap:
+- hole-aware `pmap_next_page`/`pmap_free_pages`;
+- per-page tables (`pv_head_table`, `pp_attr_table`, the `vm_pages` array) that do not span the 30 GiB gap;
+- a physical aperture that maps only real RAM outside the carve-outs.
+
+That is a pmap rework of its own.
 
 ## S8+ facts (read from the phone)
 
@@ -55,6 +83,8 @@ tools/dream2lte/pull-log.sh NAME                                # after it is ba
 | s8p-t5 | `say()` writes each GPU line straight into pmsg, mali=1 | Panic logged: a data abort in `step_look`'s CMU_G3D dump at +0x4. t3 and t4 were the same panic, with the console lost |
 | s8p-t6 | no dump; panic → TWRP | ACPM works (7 channels, PMIC channel usable, BUCK6 read). The 800 mV target came out as 0x80, which is 1100 mV, because the code divided by 25 instead of 25000. `rail_set`'s 850 mV cap refused it and nothing was written |
 | s8p-t7 | divisor fixed, mali=7 | **All 7 steps.** BUCK6 637 → 800 mV. GPU reset, all cores powered. A WRITE_VALUE job on JS1 in identity mode wrote 0xc0ffee71: job status DONE, MMU fault 0 |
+| s8p-t9, t10 | 2 GiB RAM, cpus=4 | Panic `write_pte_fast: PTE write is unaligned` in `pmap_create_commpages` (t10's backtrace, written to pmsg by the new panic hook) |
+| s8p-t11 | commpage slot fix | **2 GiB works.** SpringBoard ran for 15 min, no panic |
 | s8p-t8 | step 8, mali=8 | **All 8 steps.** Page tables: four levels, AS_TRANSTAB 0x883924000, AS_TRANSCFG 0x10001c6. The same job at GPU VA 0x100000 wrote its word, with no MMU fault |
 
 ## Patches and tools on this branch
@@ -67,7 +97,8 @@ tools/dream2lte/pull-log.sh NAME                                # after it is ba
 - `xnu/patches/0129-dream2lte-s8plus.patch`, generated by `tools/dream2lte/apply-dream2lte.py`:
   - pmsg zone chosen at runtime, plus `sweet_klog_line()`, a synchronous log line.
   - FTS8 touch driver.
-  - `twrp_after` timer, and panic → TWRP.
+  - `twrp_after` timer, and panic → TWRP (the PMU is mapped at STARTUP(OSLOG), so early panics reset too), with a frame-pointer backtrace in pmsg.
+  - RAM: the compressor's VA as on iOS, and the commpage text at a 16K-aligned slot.
   - S8+ battery capacity.
 - `shim/dreamlte/loader.c`: S8+ detection, `dream2=1`, the pmsg ring on the S8+, `twrp_next`, the FTS8 probe.
 - `tools/dream2lte/make-boot.sh` and `pull-log.sh`.
