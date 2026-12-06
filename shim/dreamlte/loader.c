@@ -356,6 +356,111 @@ static void rtc_bootarg(volatile struct boot_args *ba, uint64_t raw)
 	append_arg(ba, arg);
 }
 
+/*
+ * The low banks' free RAM, for XNU (boot-arg lowram=1; osfmk/arm64/arm_vm_init.c
+ * reads it): the root's memory@* ranges below the 0x880000000 bank, less
+ * /reserved-memory, /memreserve/ and what S-Boot's command line and this
+ * loader use (LOWRAM_KEEP), each range cut to whole 2 MiB blocks (the
+ * physical aperture maps them with 2 MiB blocks). A table at boot_args + 0x800:
+ * "LOWRAM01", u32 count, u32 0, then count x {u64 base, u64 size}.
+ */
+#define LOWRAM_MAX	6
+#define LOWRAM_ALIGN	0x200000UL
+#define LOWRAM_MIN	0x400000UL
+struct lowram_table {
+	char magic[8];
+	uint32_t count, zero;
+	struct fdt_range r[LOWRAM_MAX];
+};
+static const struct fdt_range LOWRAM_KEEP[] = {
+	{ 0x80000000UL, 0x02000000UL },	/* kaslr_region, dram_test, S-Boot's and this loader's own */
+	{ 0x89000000UL, 0x02000000UL },	/* the payload (initrd) and the DTB: read before XNU runs, kept anyway */
+	{ 0x90000000UL, 0x06000000UL },	/* ess_setup 0x91200000, ramoops/pmsg 0x92000000, sec_* logs to 0x92398000 */
+	{ 0xcc000000UL, 0x02000000UL },	/* s3cfb.bootloaderfb: the framebuffer XNU draws into */
+};
+
+static void lowram_cut(struct fdt_range *f, int *nf, uint64_t cb, uint64_t ce)
+{
+	for (int i = 0; i < *nf; i++) {
+		uint64_t b = f[i].base, e = b + f[i].size;
+		if (ce <= b || cb >= e)
+			continue;
+		if (cb > b && ce < e) {		/* split */
+			if (*nf < 32) {
+				f[*nf].base = ce;
+				f[*nf].size = e - ce;
+				(*nf)++;
+			}
+			f[i].size = cb - b;
+		} else if (cb <= b && ce >= e) {
+			f[i].size = 0;
+		} else if (cb <= b) {
+			f[i].base = ce;
+			f[i].size = e - ce;
+		} else {
+			f[i].size = cb - b;
+		}
+	}
+}
+
+static void lowram_table(uintptr_t dtb, uintptr_t at)
+{
+	struct fdt_range mem[8], rsv[32], f[32];
+	int nmem, nrsv, nf = 0;
+	volatile struct lowram_table *tb = (volatile struct lowram_table *)at;
+	uint64_t total = 0;
+
+	if (!fdt_mem_regions(dtb, mem, 8, &nmem, rsv, 32, &nrsv)) {
+		out("lowram: no FDT\n");
+		return;
+	}
+	for (int i = 0; i < nmem; i++)
+		if (mem[i].base < XNU_RAM_BASE && nf < 32) {
+			f[nf] = mem[i];
+			if (f[nf].base + f[nf].size > XNU_RAM_BASE)
+				f[nf].size = XNU_RAM_BASE - f[nf].base;
+			nf++;
+		}
+	for (int i = 0; i < nrsv; i++)
+		lowram_cut(f, &nf, rsv[i].base, rsv[i].base + rsv[i].size);
+	for (unsigned i = 0; i < sizeof(LOWRAM_KEEP) / sizeof(LOWRAM_KEEP[0]); i++)
+		lowram_cut(f, &nf, LOWRAM_KEEP[i].base, LOWRAM_KEEP[i].base + LOWRAM_KEEP[i].size);
+
+	uint32_t n = 0;
+	for (;;) {	/* the largest first, LOWRAM_MAX of them */
+		int best = -1;
+		uint64_t bs = 0;
+		for (int i = 0; i < nf; i++) {
+			uint64_t b = (f[i].base + LOWRAM_ALIGN - 1) & ~(LOWRAM_ALIGN - 1);
+			uint64_t e = (f[i].base + f[i].size) & ~(LOWRAM_ALIGN - 1);
+			if (f[i].size && e > b && e - b > bs) {
+				bs = e - b;
+				best = i;
+			}
+		}
+		if (best < 0 || bs < LOWRAM_MIN || n == LOWRAM_MAX)
+			break;
+		uint64_t b = (f[best].base + LOWRAM_ALIGN - 1) & ~(LOWRAM_ALIGN - 1);
+		tb->r[n].base = b;
+		tb->r[n].size = bs;
+		total += bs;
+		n++;
+		f[best].size = 0;
+	}
+	tb->count = n;
+	tb->zero = 0;
+	for (int i = 0; i < 8; i++)
+		tb->magic[i] = "LOWRAM01"[i];
+	kv("lowram ranges", n);
+	kv("bytes", total);
+	out("\n");
+	for (uint32_t i = 0; i < n; i++) {
+		kv("  at", tb->r[i].base);
+		kv("size", tb->r[i].size);
+		out("\n");
+	}
+}
+
 uint64_t dl_main(uintptr_t dtb, uint64_t el, uint64_t sctlr)
 {
 	*(volatile uint32_t *)DECON_TRIG = DECON_TRIG_UNMASK;
@@ -463,6 +568,8 @@ uint64_t dl_main(uintptr_t dtb, uint64_t el, uint64_t sctlr)
 	for (int i = 0; i < BOOT_LINE_LENGTH; i++)
 		ba->CommandLine[i] = p->cmdline[i];
 	ba->memSizeActual = p->mem_size;
+	_Static_assert(sizeof(struct boot_args) <= 0x800 && 0x800 + sizeof(struct lowram_table) <= PAGE_SIZE, "lowram table");
+	lowram_table(dtb, ba_pa + 0x800);
 	clean(adt_pa, ba_pa + PAGE_SIZE);
 
 	uintptr_t entry_pa = p->phys_base + (p->entry_va - p->virt_base);

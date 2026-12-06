@@ -1,0 +1,238 @@
+diff --git a/osfmk/arm/pmap/pmap.c b/osfmk/arm/pmap/pmap.c
+index 96c0341..82c4a7d 100644
+--- a/osfmk/arm/pmap/pmap.c
++++ b/osfmk/arm/pmap/pmap.c
+@@ -2204,7 +2204,11 @@ pmap_bootstrap(
+ 
+ 	memset((char *)phystokv(pmap_struct_start), 0, avail_start - pmap_struct_start);
+ 
++#if defined(DREAMLTE)
++	vm_first_phys = sweet_lowram_count ? sweet_lowram_base[0] : gPhysBase;     /* lowram=1 */
++#else
+ 	vm_first_phys = gPhysBase;
++#endif
+ 	vm_last_phys = trunc_page(avail_end);
+ 
+ 	queue_init(&map_pmap_list);
+@@ -2685,7 +2689,11 @@ pmap_init(
+ 	 *	structures for pages we allocate to be page tables in
+ 	 *	pmap_expand().
+ 	 */
++#if defined(DREAMLTE)
++	_vm_object_allocate(vm_last_phys - vm_first_phys, pmap_object);   /* offsets from vm_first_phys */
++#else
+ 	_vm_object_allocate(mem_size, pmap_object);
++#endif
+ 	pmap_object->copy_strategy = MEMORY_OBJECT_COPY_NONE;
+ 
+ 	/*
+diff --git a/osfmk/arm/pmap/pmap_data.c b/osfmk/arm/pmap/pmap_data.c
+index d8592c4..18cbd34 100644
+--- a/osfmk/arm/pmap/pmap_data.c
++++ b/osfmk/arm/pmap/pmap_data.c
+@@ -631,7 +631,13 @@ pmap_data_bootstrap(void)
+ 	vm_size_t ptd_root_table_size = num_ptd_pages * PAGE_SIZE;
+ 
+ 	/* Number of VM pages that span all of kernel-managed memory. */
++#if defined(DREAMLTE)
++	/* from the lowest low-bank range (lowram=1) to the top of the high bank, holes included */
++	const unsigned int npages = (unsigned int)atop(mem_size +
++	    (sweet_lowram_count ? gPhysBase - sweet_lowram_base[0] : 0));
++#else
+ 	const unsigned int npages = (unsigned int)atop(mem_size);
++#endif
+ 
+ 	/* The pv_head_table and pp_attr_table both have one entry per VM page. */
+ 	const vm_size_t pp_attr_table_size = npages * sizeof(pp_attr_t);
+@@ -1222,7 +1228,7 @@ pmap_enqueue_pages(vm_page_t mem)
+ 	vm_object_lock(pmap_object);
+ 	while (mem != VM_PAGE_NULL) {
+ 		const vm_object_offset_t offset =
+-		    (vm_object_offset_t) ((ptoa(VM_PAGE_GET_PHYS_PAGE(mem))) - gPhysBase);
++		    (vm_object_offset_t) ((ptoa(VM_PAGE_GET_PHYS_PAGE(mem))) - vm_first_phys);
+ 
+ 		vm_page_insert_wired(mem, pmap_object, offset, VM_KERN_MEMORY_PTE);
+ 		m_prev = mem;
+@@ -1545,7 +1551,7 @@ pmap_pages_free(pmap_paddr_t pa, __assert_only unsigned size)
+ 		 * Remove the page from the pmap's VM object and return it back to the
+ 		 * VM's global free list of pages.
+ 		 */
+-		mem = vm_page_lookup(pmap_object, (pa - gPhysBase));
++		mem = vm_page_lookup(pmap_object, (pa - vm_first_phys));
+ 		assert(mem != VM_PAGE_NULL);
+ 		assert(VM_PAGE_WIRED(mem));
+ 		vm_page_lock_queues();
+diff --git a/osfmk/arm/pmap/pmap_data.h b/osfmk/arm/pmap/pmap_data.h
+index 2883f63..919b0bd 100644
+--- a/osfmk/arm/pmap/pmap_data.h
++++ b/osfmk/arm/pmap/pmap_data.h
+@@ -71,9 +71,29 @@ extern pmap_paddr_t vm_first_phys, vm_last_phys;
+  *
+  * @param pa The physical address to check.
+  */
++#if defined(DREAMLTE)
++/* The low RAM banks (lowram=1, osfmk/arm64/arm_vm_init.c): by address, below gPhysBase. */
++extern pmap_paddr_t sweet_lowram_base[], sweet_lowram_end[];
++extern unsigned int sweet_lowram_count;
++#endif
++
+ static inline bool
+ pa_valid(pmap_paddr_t pa)
+ {
++#if defined(DREAMLTE)
++	if (__improbable(pa < gPhysBase)) {
++		/* below the high bank only the loader's free ranges are RAM; the holes stay I/O */
++		if (vm_last_phys == 0) {
++			return false;
++		}
++		for (unsigned int i = 0; i < sweet_lowram_count; i++) {
++			if (pa >= sweet_lowram_base[i] && pa < sweet_lowram_end[i]) {
++				return true;
++			}
++		}
++		return false;
++	}
++#endif
+ 	return (pa >= vm_first_phys) && (pa < vm_last_phys);
+ }
+ 
+diff --git a/osfmk/arm64/arm_vm_init.c b/osfmk/arm64/arm_vm_init.c
+index 57e6096..0bd8dd9 100644
+--- a/osfmk/arm64/arm_vm_init.c
++++ b/osfmk/arm64/arm_vm_init.c
+@@ -345,6 +345,89 @@ SECURITY_READ_ONLY_LATE(unsigned long)   real_phys_size;
+ SECURITY_READ_ONLY_LATE(vm_map_address_t) physmap_base = (vm_map_address_t)0;
+ SECURITY_READ_ONLY_LATE(vm_map_address_t) physmap_end = (vm_map_address_t)0;
+ 
++#if defined(DREAMLTE)
++/*
++ * The low RAM banks (boot-arg lowram=1): the loader's table of their free
++ * ranges at boot_args + 0x800 (shim/dreamlte/loader.c, lowram_table).
++ * Sorted by address; the pmap's tables start at the first (pmap_data.h).
++ */
++#include <kern/startup.h>
++#define SWEET_LOWRAM_MAX 6
++struct sweet_lowram_table {
++	char magic[8];
++	uint32_t count, zero;
++	struct { uint64_t base, size; } r[SWEET_LOWRAM_MAX];
++};
++SECURITY_READ_ONLY_LATE(pmap_paddr_t) sweet_lowram_base[SWEET_LOWRAM_MAX];
++SECURITY_READ_ONLY_LATE(pmap_paddr_t) sweet_lowram_end[SWEET_LOWRAM_MAX];
++SECURITY_READ_ONLY_LATE(unsigned int) sweet_lowram_count;
++SECURITY_READ_ONLY_LATE(uint64_t) sweet_lowram_bytes;
++
++static uint64_t
++sweet_lowram_read(boot_args *args)
++{
++	const struct sweet_lowram_table *t = (const struct sweet_lowram_table *)((uintptr_t)args + 0x800);
++	uint32_t on = 0, n;
++	uint64_t span = 0;
++
++	if (!PE_parse_boot_argn("lowram", &on, sizeof(on)) || on == 0) {
++		return 0;
++	}
++	if (memcmp(t->magic, "LOWRAM01", 8) != 0 || t->count == 0 || t->count > SWEET_LOWRAM_MAX) {
++		kprintf("SWEET LOWRAM: no table from the loader\n");
++		return 0;
++	}
++	n = 0;
++	for (uint32_t i = 0; i < t->count; i++) {
++		uint64_t b = t->r[i].base, s = t->r[i].size;
++		if (s == 0 || ((b | s) & ARM_TT_TWIG_OFFMASK) != 0 || b + s > gPhysBase || b + s < b) {
++			kprintf("SWEET LOWRAM: range %u %#llx+%#llx refused\n", i, b, s);
++			continue;
++		}
++		/* insertion by address */
++		uint32_t j = n;
++		while (j > 0 && sweet_lowram_base[j - 1] > b) {
++			sweet_lowram_base[j] = sweet_lowram_base[j - 1];
++			sweet_lowram_end[j] = sweet_lowram_end[j - 1];
++			j--;
++		}
++		sweet_lowram_base[j] = b;
++		sweet_lowram_end[j] = b + s;
++		n++;
++	}
++	for (uint32_t i = 1; i < n; i++) {
++		if (sweet_lowram_base[i] < sweet_lowram_end[i - 1]) {
++			kprintf("SWEET LOWRAM: overlapping ranges: not used\n");
++			return 0;
++		}
++	}
++	for (uint32_t i = 0; i < n; i++) {
++		sweet_lowram_bytes += sweet_lowram_end[i] - sweet_lowram_base[i];
++		span += sweet_lowram_end[i] - sweet_lowram_base[i] + ARM_TT_TWIG_SIZE;
++		kprintf("SWEET LOWRAM: %#llx-%#llx\n", sweet_lowram_base[i], sweet_lowram_end[i]);
++	}
++	sweet_lowram_count = n;
++	kprintf("SWEET LOWRAM: %u ranges, %llu MiB more RAM\n", n, sweet_lowram_bytes >> 20);
++	return span;
++}
++
++/* The low ranges to the VM, outside vm_pages[] (vm_page_create, as ml_static_mfree). */
++extern void vm_page_create(ppnum_t start, ppnum_t end);
++__startup_func
++static void
++sweet_lowram_release(void)
++{
++	for (unsigned int i = 0; i < sweet_lowram_count; i++) {
++		vm_page_create((ppnum_t)atop(sweet_lowram_base[i]), (ppnum_t)atop(sweet_lowram_end[i]));
++	}
++	if (sweet_lowram_count) {
++		printf("SWEET LOWRAM: %llu MiB in %u ranges given to the VM\n", sweet_lowram_bytes >> 20,
++		    sweet_lowram_count);
++	}
++}
++STARTUP(EARLY_BOOT, STARTUP_RANK_FIRST, sweet_lowram_release);
++#endif /* DREAMLTE */
++
+ /*
+  * Bounds of the kernelcache; used for accounting.
+  */
+@@ -1602,6 +1685,13 @@ arm_vm_physmap_init(boot_args *args)
+ 
+ 	arm_vm_physmap_slide(temp_ptov_table, (args->topOfKernelData - gPhysBase + gVirtBase),
+ 	    real_avail_end - args->topOfKernelData, AP_RWNA, ARM64_GRANULE_ALLOW_BLOCK | ARM64_GRANULE_ALLOW_HINT); // rest of physmem
++#if defined(DREAMLTE)
++	/* the low banks (lowram=1): their PAs are below gPhysBase; the slide's arithmetic is modulo 2^64 */
++	for (unsigned int i = 0; i < sweet_lowram_count; i++) {
++		arm_vm_physmap_slide(temp_ptov_table, (vm_map_address_t)(sweet_lowram_base[i] - gPhysBase + gVirtBase),
++		    sweet_lowram_end[i] - sweet_lowram_base[i], AP_RWNA, ARM64_GRANULE_ALLOW_BLOCK | ARM64_GRANULE_ALLOW_HINT);
++	}
++#endif
+ 
+ 	assert((temp_ptov_table[ptov_index - 1].va + temp_ptov_table[ptov_index - 1].len) <= physmap_end);
+ 
+@@ -1971,6 +2061,17 @@ arm_vm_init(uint64_t memory_size, boot_args * args)
+ 		panic("BOOTSTRAP_TABLE_SIZE too small for memory config");
+ 	}
+ #endif
++#if defined(DREAMLTE)
++	{
++		uint64_t lowram_span = sweet_lowram_read(args);
++		physmap_end += lowram_span;
++		static_memory_end += lowram_span;
++		dynamic_memory_begin += lowram_span;
++		if (dynamic_memory_begin > VM_MAX_KERNEL_ADDRESS) {
++			panic("lowram: no kernel VA for the low banks' aperture");
++		}
++	}
++#endif
+ 
+ 	/*
+ 	 *  TTBR0 L1, TTBR0 L2 - 1:1 bootstrap mapping.
+@@ -2258,6 +2359,13 @@ arm_vm_init(uint64_t memory_size, boot_args * args)
+ 
+ 	sane_size = mem_size - (avail_start - gPhysBase);
+ 	max_mem = mem_size;
++#if defined(DREAMLTE)
++	/* the low banks count as memory from here on; their pages reach the VM at EARLY_BOOT */
++	sane_size += sweet_lowram_bytes;
++	max_mem += sweet_lowram_bytes;
++	max_mem_actual += sweet_lowram_bytes;
++	mem_actual += sweet_lowram_bytes;
++#endif
+ 	vm_kernel_slid_base = segLOWESTTEXT;
+ 	// vm_kernel_slide is set by arm_init()->arm_slide_rebase_and_sign_image()
+ 	vm_kernel_stext = segTEXTB;
