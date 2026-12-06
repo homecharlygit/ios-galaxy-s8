@@ -272,6 +272,27 @@ TWRP = r'''
 #define S8_REBOOT_RECOVERY      0x12345674u
 
 static uint32_t s8twrp_secs;
+static vm_offset_t s8twrp_pmu;          /* mapped ahead when twrp_next=1: no mapping in a panic */
+
+/*
+ * Called at the end of a panic (osfmk/kern/debug.c): with twrp_next=1 the
+ * phone resets into TWRP instead of waiting forever, the panic kept in pmsg.
+ */
+void sweet_panic_twrp(void);
+void
+sweet_panic_twrp(void)
+{
+	if (s8twrp_pmu == 0) {
+		return;
+	}
+	*(volatile uint32_t *)(s8twrp_pmu + S8_PMU_INFORM3) = S8_REBOOT_RECOVERY;
+	__builtin_arm_dsb(0xf);
+	*(volatile uint32_t *)(s8twrp_pmu + S8_PMU_SWRESET) = 1;
+	__builtin_arm_dsb(0xf);
+	for (;;) {
+		__builtin_arm_wfe();
+	}
+}
 
 static void
 s8twrp_thread(void *arg, wait_result_t result)
@@ -297,6 +318,11 @@ static void
 s8twrp_start(void)
 {
 	thread_t thread;
+	uint32_t next = 0;
+	if (PE_parse_boot_argn("twrp_next", &next, sizeof(next)) && next) {
+		s8twrp_pmu = ml_io_map(S8_PMU_PA, 0x1000);
+		printf("S8 TWRP: a panic resets into TWRP (twrp_next)\n");
+	}
 	if (!PE_parse_boot_argn("twrp_after", &s8twrp_secs, sizeof(s8twrp_secs)) || s8twrp_secs == 0) {
 		return;
 	}
@@ -323,6 +349,27 @@ edit('bsd/dev/a5xelte_touch.c', [
      '\t\treturn;\n'
      '\t}\n'
      '\tif (!s8ts_cmd_read(0x55, b, 1) || b[0] != 0x20) {     /* BOOT_STATUS */\n', 1),
+])
+
+# ---- a panic with twrp_next=1 resets into TWRP (sweet_panic_twrp above) ----
+edit('osfmk/kern/debug.c', [
+    ('#include <pexpert/device_tree.h>\n',
+     '#include <pexpert/device_tree.h>\n'
+     '#if defined(__arm64__)\n'
+     '#include <pexpert/arm64/board_config.h>\n'
+     '#endif\n', 1),
+    ('\tif (debug_boot_arg & DB_REBOOT_ALWAYS) {\n'
+     '\t\tkdp_machine_reboot_type(kPEPanicRestartCPU, debugger_panic_options);\n'
+     '\t}\n',
+     '#if defined(DREAMLTE)\n'
+     '\tif (debugger_current_op == DBOP_PANIC) {\n'
+     '\t\textern void sweet_panic_twrp(void);\n'
+     '\t\tsweet_panic_twrp();            /* bsd/dev/a5xelte_touch.c: only with twrp_next=1 */\n'
+     '\t}\n'
+     '#endif\n'
+     '\tif (debug_boot_arg & DB_REBOOT_ALWAYS) {\n'
+     '\t\tkdp_machine_reboot_type(kPEPanicRestartCPU, debugger_panic_options);\n'
+     '\t}\n', 1),
 ])
 
 # ---- battery: 3500 mAh on the S8+ ----
