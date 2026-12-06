@@ -389,10 +389,10 @@ index 0000000..252613c
 +#endif /* DREAMLTE */
 diff --git a/bsd/dev/sweet_mali.c b/bsd/dev/sweet_mali.c
 new file mode 100644
-index 0000000..c784230
+index 0000000..62db338
 --- /dev/null
 +++ b/bsd/dev/sweet_mali.c
-@@ -0,0 +1,674 @@
+@@ -0,0 +1,678 @@
 +/*
 + * The GPU of the Galaxy S8 and S8+ (dreamlte, dream2lte; Exynos 8895), a Mali-G71 MP20, brought up from the kernel step
 + * by step. Only with boot-arg mali=N: every address below belongs to these phones, and nothing is touched without it.
@@ -1049,7 +1049,11 @@ index 0000000..c784230
 +	if (mali_uv > B6OUT_MOST * 6250u + 300000u) {
 +		mali_uv = B6OUT_MOST * 6250u + 300000u;
 +	}
-+	b6out_target = (uint8_t)((mali_uv - 300000u) * 4 / 25);
++	if (mali_uv < 300000u) {
++		mali_uv = 300000u;
++	}
++	/* 6.25 mV = 6250 uV a step: (uV - 300000) / 6250. Boot s8p-t6 had / 25 for / 25000, 0x80 for 0x50, refused. */
++	b6out_target = (uint8_t)((mali_uv - 300000u) * 4 / 25000u);
 +	say("SWEET MALI: mali=%u (of %u steps), mali_acpm=%u, mali_uv=%u (B6OUT1 target %#x)\n", mali_n, STEPS,
 +	    mali_acpm, mali_uv, b6out_target);
 +	for (step = 1; step <= mali_n; step++) {
