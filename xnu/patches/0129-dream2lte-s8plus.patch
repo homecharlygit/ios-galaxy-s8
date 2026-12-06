@@ -1,8 +1,17 @@
 diff --git a/bsd/dev/a5xelte_touch.c b/bsd/dev/a5xelte_touch.c
-index ba647a8..f433b02 100644
+index ba647a8..1395900 100644
 --- a/bsd/dev/a5xelte_touch.c
 +++ b/bsd/dev/a5xelte_touch.c
-@@ -879,12 +879,272 @@ dreamlte_battery_read(unsigned *percent, unsigned *mv, int *ma,
+@@ -13,6 +13,8 @@
+ #include <machine/machine_routines.h>
+ #include <pexpert/pexpert.h>
+ #include <pexpert/arm64/board_config.h>
++#include <kern/startup.h>
++#include <mach/vm_param.h>
+ 
+ extern vm_offset_t ml_io_map(vm_offset_t, vm_size_t);
+ extern void thread_terminate_self(void);
+@@ -879,12 +881,314 @@ dreamlte_battery_read(unsigned *percent, unsigned *mv, int *ma,
  	return (*mv >= 2800 && *mv <= 4600) ? 0 : -1;
  }
  
@@ -212,9 +221,35 @@ index ba647a8..f433b02 100644
 + * phone resets into TWRP instead of waiting forever, the panic kept in pmsg.
 + */
 +void sweet_panic_twrp(void);
++extern void sweet_klog_line(const char *s);     /* pexpert/arm/pe_serial.c: straight into pmsg */
++
++/*
++ * The panicking thread's frames, by their frame pointers, into pmsg: the
++ * console's panic text has no backtrace here (boot s8p-t9). Symbolize with
++ * the kernel's symbols (the kernel is not slid on DREAMLTE).
++ */
++static void
++s8twrp_backtrace(void)
++{
++	uintptr_t *fp = (uintptr_t *)__builtin_frame_address(0);
++	char line[64];
++
++	sweet_klog_line("S8 PANIC backtrace (lr by frame):\n");
++	for (int i = 0; i < 32; i++) {
++		if (fp == NULL || ((uintptr_t)fp & 0xf) != 0 || (uintptr_t)fp < VM_MIN_KERNEL_ADDRESS ||
++		    (uintptr_t)fp > VM_MAX_KERNEL_ADDRESS - 16) {
++			break;
++		}
++		snprintf(line, sizeof(line), "S8 PANIC  %2d lr %#lx\n", i, fp[1]);
++		sweet_klog_line(line);
++		fp = (uintptr_t *)fp[0];
++	}
++}
++
 +void
 +sweet_panic_twrp(void)
 +{
++	s8twrp_backtrace();
 +	if (s8twrp_pmu == 0) {
 +		return;
 +	}
@@ -247,13 +282,29 @@ index ba647a8..f433b02 100644
 +	}
 +}
 +
++/*
++ * With twrp_next=1 the PMU is mapped as soon as the kernel can map I/O, so a
++ * panic before IOKit (boot s8p-t9) also resets into TWRP.
++ */
++static void
++s8twrp_early(void)
++{
++	uint32_t next = 0;
++	if (PE_parse_boot_argn("twrp_next", &next, sizeof(next)) && next && s8twrp_pmu == 0) {
++		s8twrp_pmu = ml_io_map(S8_PMU_PA, 0x1000);
++	}
++}
++STARTUP(OSLOG, STARTUP_RANK_FIRST, s8twrp_early);
++
 +static void
 +s8twrp_start(void)
 +{
 +	thread_t thread;
 +	uint32_t next = 0;
 +	if (PE_parse_boot_argn("twrp_next", &next, sizeof(next)) && next) {
-+		s8twrp_pmu = ml_io_map(S8_PMU_PA, 0x1000);
++		if (s8twrp_pmu == 0) {
++			s8twrp_pmu = ml_io_map(S8_PMU_PA, 0x1000);
++		}
 +		printf("S8 TWRP: a panic resets into TWRP (twrp_next)\n");
 +	}
 +	if (!PE_parse_boot_argn("twrp_after", &s8twrp_secs, sizeof(s8twrp_secs)) || s8twrp_secs == 0) {
@@ -275,7 +326,7 @@ index ba647a8..f433b02 100644
  	(void)PE_parse_boot_argn("s8touch", &enabled, sizeof(enabled));
  	(void)PE_parse_boot_argn("sweetfb_native", &s8ts_native, sizeof(s8ts_native));
  	if (!enabled) {
-@@ -898,6 +1158,12 @@ dreamlte_touch_start(void)
+@@ -898,6 +1202,12 @@ dreamlte_touch_start(void)
  		return;
  	}
  	s8i2c_reset(s8ts_i2c);
