@@ -375,6 +375,7 @@ struct lowram_table {
 static const struct fdt_range LOWRAM_KEEP[] = {
 	{ 0x80000000UL, 0x02000000UL },	/* kaslr_region, dram_test, S-Boot's and this loader's own */
 	{ 0x89000000UL, 0x02000000UL },	/* the payload (initrd) and the DTB: read before XNU runs, kept anyway */
+	{ 0x8f000000UL, 0x00200000UL },	/* the secondary CPUs' CPU_ON trampoline (patch 0124, sweet CPU start) */
 	{ 0x90000000UL, 0x06000000UL },	/* ess_setup 0x91200000, ramoops/pmsg 0x92000000, sec_* logs to 0x92398000 */
 	{ 0xcc000000UL, 0x02000000UL },	/* s3cfb.bootloaderfb: the framebuffer XNU draws into */
 };
