@@ -1,8 +1,8 @@
 diff --git a/bsd/vfs/vfs_syscalls.c b/bsd/vfs/vfs_syscalls.c
-index 90e68bb..dd25f19 100644
+index 90e68bb..83db0e0 100644
 --- a/bsd/vfs/vfs_syscalls.c
 +++ b/bsd/vfs/vfs_syscalls.c
-@@ -14579,3 +14579,89 @@ fs_snapshot(__unused proc_t p, struct fs_snapshot_args *uap,
+@@ -14579,3 +14579,109 @@ fs_snapshot(__unused proc_t p, struct fs_snapshot_args *uap,
  
  	return error;
  }
@@ -39,6 +39,26 @@ index 90e68bb..dd25f19 100644
 +	{ "/private/var/mobile/Media", 0755, 501, 501 },
 +	{ "/private/var/mobile/Library/Caches", 0755, 501, 501 },
 +	{ "/private/var/mobile/Library/Logs", 0755, 501, 501 },
++	/* the home directories of /etc/master.passwd's system users (containermanagerd looks them up) */
++	{ "/private/var/empty", 0555, 0, 0 },
++	{ "/private/var/networkd", 0755, 24, 24 },
++	{ "/private/var/wireless", 0755, 25, 25 },
++	{ "/private/var/installd", 0755, 33, 33 },
++	{ "/private/var/db/lockdown", 0755, 213, 213 },
++	{ "/private/var/db/astris", 0755, 245, 245 },
++	{ "/private/var/db/ondemand", 0755, 249, 249 },
++	{ "/private/var/db/findmydevice", 0755, 254, 254 },
++	{ "/private/var/db/datadetectors", 0755, 257, 257 },
++	{ "/private/var/db/analyticsd", 0755, 263, 263 },
++	{ "/private/var/db/timed", 0755, 266, 266 },
++	{ "/private/var/db/gpsd", 0755, 267, 267 },
++	{ "/private/var/db/diskimagesiod", 0755, 271, 271 },
++	{ "/private/var/db/rmd", 0755, 277, 277 },
++	{ "/private/var/db/accessoryupdater", 0755, 278, 278 },
++	{ "/private/var/db/knowledgegraphd", 0755, 279, 279 },
++	{ "/private/var/db/coreml", 0755, 280, 280 },
++	{ "/private/var/db/mmaintenanced", 0755, 283, 283 },
++	{ "/private/var/db/darwindaemon", 0755, 284, 284 },
 +};
 +
 +static void

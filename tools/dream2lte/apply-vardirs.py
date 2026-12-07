@@ -12,7 +12,9 @@ suffix and ask confstr(_CS_DARWIN_USER_TEMP_DIR) for their temp dir
 does, about every 10 s, and powerd's BiomeStorage call to it never returns;
 profiled's power assertion waits on powerd, and SpringBoard's main thread
 (SetupAssistant -> ManagedConfiguration) waits on profiled: the Apple logo
-stays up (boots s8p-t19, t20, sampled with sweetsample=).
+stays up (boots s8p-t19, t20, sampled with sweetsample=). The system users'
+home directories are missing too; containermanagerd looks them up (s8p-t23,
+traced with sweettrace=).
 
 The kernel mounts the root read-only and launchd remounts it read-write. A
 kernel thread waits for that, then creates each missing directory through
@@ -71,6 +73,26 @@ static const struct {
 	{ "/private/var/mobile/Media", 0755, 501, 501 },
 	{ "/private/var/mobile/Library/Caches", 0755, 501, 501 },
 	{ "/private/var/mobile/Library/Logs", 0755, 501, 501 },
+	/* the home directories of /etc/master.passwd's system users (containermanagerd looks them up) */
+	{ "/private/var/empty", 0555, 0, 0 },
+	{ "/private/var/networkd", 0755, 24, 24 },
+	{ "/private/var/wireless", 0755, 25, 25 },
+	{ "/private/var/installd", 0755, 33, 33 },
+	{ "/private/var/db/lockdown", 0755, 213, 213 },
+	{ "/private/var/db/astris", 0755, 245, 245 },
+	{ "/private/var/db/ondemand", 0755, 249, 249 },
+	{ "/private/var/db/findmydevice", 0755, 254, 254 },
+	{ "/private/var/db/datadetectors", 0755, 257, 257 },
+	{ "/private/var/db/analyticsd", 0755, 263, 263 },
+	{ "/private/var/db/timed", 0755, 266, 266 },
+	{ "/private/var/db/gpsd", 0755, 267, 267 },
+	{ "/private/var/db/diskimagesiod", 0755, 271, 271 },
+	{ "/private/var/db/rmd", 0755, 277, 277 },
+	{ "/private/var/db/accessoryupdater", 0755, 278, 278 },
+	{ "/private/var/db/knowledgegraphd", 0755, 279, 279 },
+	{ "/private/var/db/coreml", 0755, 280, 280 },
+	{ "/private/var/db/mmaintenanced", 0755, 283, 283 },
+	{ "/private/var/db/darwindaemon", 0755, 284, 284 },
 };
 
 static void
