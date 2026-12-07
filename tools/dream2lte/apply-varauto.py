@@ -11,7 +11,8 @@ and profiled (and behind it SpringBoard) waits on it forever (s8p-t25).
 0131 creates a fixed list; this covers the rest.
 
 When a create lookup (open with O_CREAT, mkdir, ...) of an absolute path
-under /private/var/ or /var/ fails with ENOENT, the kernel creates the
+under /private/var/ or /var/ fails with ENOENT (namei's buffer then
+holds "private/var/...", the /var symlink resolved), the kernel creates the
 missing directories of that path, 0755, owned by the caller's uid/gid, and
 logs "SWEET VARAUTO: <dir> uid:gid". That call still fails; the daemon's
 next attempt (launchd restarts it) finds the directory. Not for the last
@@ -47,8 +48,11 @@ sweet_varauto(vfs_context_t ctx, const char *path)
 	    vfs_context_proc(ctx) == kernproc /* our own mkdirs */) {
 		return;
 	}
+	/* after namei follows the /var symlink the buffer holds "private/var/..." (s8p-t26) */
 	if (strncmp(path, "/private/var/", 13) == 0) {
 		rest = path + 13;
+	} else if (strncmp(path, "private/var/", 12) == 0) {
+		rest = path + 12;
 	} else if (strncmp(path, "/var/", 5) == 0) {
 		rest = path + 5;
 	} else {
