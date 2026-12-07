@@ -48,7 +48,14 @@ sweet_varauto(vfs_context_t ctx, const char *path)
 	    vfs_context_proc(ctx) == kernproc /* our own mkdirs */) {
 		return;
 	}
-	/* after namei follows the /var symlink the buffer holds "private/var/..." (s8p-t26) */
+	/*
+	 * after namei follows a symlink the buffer holds its target and the rest:
+	 * "private/var/..." for /var, "../../private/var/..." for links near the
+	 * root (s8p-t26); ".." at the root stays there
+	 */
+	while (strncmp(path, "../", 3) == 0) {
+		path += 3;
+	}
 	if (strncmp(path, "/private/var/", 13) == 0) {
 		rest = path + 13;
 	} else if (strncmp(path, "private/var/", 12) == 0) {

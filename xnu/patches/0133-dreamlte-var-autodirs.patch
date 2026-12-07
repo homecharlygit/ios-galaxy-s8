@@ -1,8 +1,8 @@
 diff --git a/bsd/vfs/vfs_lookup.c b/bsd/vfs/vfs_lookup.c
-index acf99d7..70026a0 100644
+index acf99d7..a1aae51 100644
 --- a/bsd/vfs/vfs_lookup.c
 +++ b/bsd/vfs/vfs_lookup.c
-@@ -145,6 +145,67 @@ sweet_trace_namei(proc_t p, const char *path, int error, u_long op)
+@@ -145,6 +145,74 @@ sweet_trace_namei(proc_t p, const char *path, int error, u_long op)
  	    ops[op & 3], path ? path : "?", error);
  }
  #endif /* DREAMLTE */
@@ -29,7 +29,14 @@ index acf99d7..70026a0 100644
 +	    vfs_context_proc(ctx) == kernproc /* our own mkdirs */) {
 +		return;
 +	}
-+	/* after namei follows the /var symlink the buffer holds "private/var/..." (s8p-t26) */
++	/*
++	 * after namei follows a symlink the buffer holds its target and the rest:
++	 * "private/var/..." for /var, "../../private/var/..." for links near the
++	 * root (s8p-t26); ".." at the root stays there
++	 */
++	while (strncmp(path, "../", 3) == 0) {
++		path += 3;
++	}
 +	if (strncmp(path, "/private/var/", 13) == 0) {
 +		rest = path + 13;
 +	} else if (strncmp(path, "private/var/", 12) == 0) {
@@ -70,7 +77,7 @@ index acf99d7..70026a0 100644
  #endif
  /*
   * The minimum volfs-style pathname is 9.
-@@ -602,6 +663,9 @@ error_out:
+@@ -602,6 +670,9 @@ error_out:
  	if (error != 0 && error != EJUSTRETURN && error != ERECYCLE && (cnp->cn_flags & HASBUF)) {
  		sweet_trace_namei(p, cnp->cn_pnbuf, error, cnp->cn_nameiop);
  	}
