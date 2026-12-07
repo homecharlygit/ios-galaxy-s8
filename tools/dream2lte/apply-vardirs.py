@@ -19,7 +19,8 @@ traced with sweettrace=).
 The kernel mounts the root read-only and launchd remounts it read-write. A
 kernel thread waits for that, then creates each missing directory through
 the file system (mkdir1at with a kernel path, as root), with iOS's owner and
-mode, and logs "SWEET VAR: ...". Existing directories are left alone.
+mode, and logs "SWEET VAR: ...". An existing directory keeps its mode but
+gets iOS's owner (s8p-t27: /private/var/Keychains made as root by 0133).
 Boot-arg sweetvar=0 turns it off.
 """
 import sys
@@ -93,7 +94,35 @@ static const struct {
 	{ "/private/var/db/coreml", 0755, 280, 280 },
 	{ "/private/var/db/mmaintenanced", 0755, 283, 283 },
 	{ "/private/var/db/darwindaemon", 0755, 284, 284 },
+	/* securityd (_securityd) creates keychain-2.db here; owned by root it cannot, the keychain is
+	 * unavailable (-25291) and mobileactivationd's migration fails (s8p-t27) */
+	{ "/private/var/Keychains", 0755, 64, 64 },
 };
+
+/* an existing directory with another owner (made by an earlier boot) gets iOS's owner */
+static void
+sweet_var_fix_owner(vfs_context_t ctx, const char *path, uid_t uid, gid_t gid)
+{
+	struct vnode_attr va;
+	vnode_t vp = NULLVP;
+
+	if (vnode_lookup(path, 0, &vp, ctx) != 0) {
+		return;
+	}
+	VATTR_INIT(&va);
+	VATTR_WANTED(&va, va_uid);
+	VATTR_WANTED(&va, va_gid);
+	if (vnode_getattr(vp, &va, ctx) == 0 && (va.va_uid != uid || va.va_gid != gid)) {
+		uid_t was_uid = va.va_uid;
+		gid_t was_gid = va.va_gid;
+		VATTR_INIT(&va);
+		VATTR_SET(&va, va_uid, uid);
+		VATTR_SET(&va, va_gid, gid);
+		int error = vnode_setattr(vp, &va, ctx);
+		printf("SWEET VAR: chown %s %d:%d -> %d:%d: %d\n", path, was_uid, was_gid, uid, gid, error);
+	}
+	vnode_put(vp);
+}
 
 static void
 sweet_var_thread(__unused void *arg, __unused wait_result_t wr)
@@ -125,6 +154,7 @@ sweet_var_thread(__unused void *arg, __unused wait_result_t wr)
 			    sweet_var_dirs[i].mode, sweet_var_dirs[i].uid, sweet_var_dirs[i].gid);
 		} else if (error == EEXIST) {
 			had++;
+			sweet_var_fix_owner(ctx, sweet_var_dirs[i].path, sweet_var_dirs[i].uid, sweet_var_dirs[i].gid);
 		} else {
 			printf("SWEET VAR: mkdir %s failed: %d\n", sweet_var_dirs[i].path, error);
 		}

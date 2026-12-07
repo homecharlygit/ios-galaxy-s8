@@ -1,8 +1,8 @@
 diff --git a/bsd/vfs/vfs_lookup.c b/bsd/vfs/vfs_lookup.c
-index acf99d7..a1aae51 100644
+index acf99d7..0a55fcc 100644
 --- a/bsd/vfs/vfs_lookup.c
 +++ b/bsd/vfs/vfs_lookup.c
-@@ -145,6 +145,74 @@ sweet_trace_namei(proc_t p, const char *path, int error, u_long op)
+@@ -145,6 +145,80 @@ sweet_trace_namei(proc_t p, const char *path, int error, u_long op)
  	    ops[op & 3], path ? path : "?", error);
  }
  #endif /* DREAMLTE */
@@ -63,10 +63,16 @@ index acf99d7..a1aae51 100644
 +		}
 +		memcpy(dir + base, rest, len);
 +		dir[base + len] = '\0';
-+		int error = sweet_var_mkdir(dir, 0755, uid, gid);
++		/* directories whose owner is not the first daemon to reach them */
++		uid_t du = uid;
++		gid_t dg = gid;
++		if (strcmp(dir, "/private/var/Keychains") == 0) {
++			du = dg = 64;   /* _securityd */
++		}
++		int error = sweet_var_mkdir(dir, 0755, du, dg);
 +		if (error == 0) {
 +			os_atomic_inc(&sweet_varauto_made, relaxed);
-+			printf("SWEET VARAUTO: %s %d:%d (for %s)\n", dir, uid, gid,
++			printf("SWEET VARAUTO: %s %d:%d (for %s)\n", dir, du, dg,
 +			    proc_best_name(vfs_context_proc(ctx)));
 +		} else if (error != EEXIST) {
 +			break;
@@ -77,7 +83,7 @@ index acf99d7..a1aae51 100644
  #endif
  /*
   * The minimum volfs-style pathname is 9.
-@@ -602,6 +670,9 @@ error_out:
+@@ -602,6 +676,9 @@ error_out:
  	if (error != 0 && error != EJUSTRETURN && error != ERECYCLE && (cnp->cn_flags & HASBUF)) {
  		sweet_trace_namei(p, cnp->cn_pnbuf, error, cnp->cn_nameiop);
  	}
@@ -88,12 +94,12 @@ index acf99d7..a1aae51 100644
  	if ((cnp->cn_flags & HASBUF)) {
  		cnp->cn_flags &= ~HASBUF;
 diff --git a/bsd/vfs/vfs_syscalls.c b/bsd/vfs/vfs_syscalls.c
-index 83db0e0..44c0745 100644
+index 9ec2bc9..cf6f859 100644
 --- a/bsd/vfs/vfs_syscalls.c
 +++ b/bsd/vfs/vfs_syscalls.c
-@@ -14634,6 +14634,19 @@ static const struct {
- 	{ "/private/var/db/darwindaemon", 0755, 284, 284 },
- };
+@@ -14662,6 +14662,19 @@ sweet_var_fix_owner(vfs_context_t ctx, const char *path, uid_t uid, gid_t gid)
+ 	vnode_put(vp);
+ }
  
 +int sweet_var_mkdir(const char *path, mode_t mode, uid_t uid, gid_t gid);
 +

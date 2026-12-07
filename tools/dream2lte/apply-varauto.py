@@ -82,10 +82,16 @@ sweet_varauto(vfs_context_t ctx, const char *path)
 		}
 		memcpy(dir + base, rest, len);
 		dir[base + len] = '\0';
-		int error = sweet_var_mkdir(dir, 0755, uid, gid);
+		/* directories whose owner is not the first daemon to reach them */
+		uid_t du = uid;
+		gid_t dg = gid;
+		if (strcmp(dir, "/private/var/Keychains") == 0) {
+			du = dg = 64;   /* _securityd */
+		}
+		int error = sweet_var_mkdir(dir, 0755, du, dg);
 		if (error == 0) {
 			os_atomic_inc(&sweet_varauto_made, relaxed);
-			printf("SWEET VARAUTO: %s %d:%d (for %s)\n", dir, uid, gid,
+			printf("SWEET VARAUTO: %s %d:%d (for %s)\n", dir, du, dg,
 			    proc_best_name(vfs_context_proc(ctx)));
 		} else if (error != EEXIST) {
 			break;
