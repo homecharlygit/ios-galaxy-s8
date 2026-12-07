@@ -1,0 +1,69 @@
+diff --git a/bsd/vfs/vfs_lookup.c b/bsd/vfs/vfs_lookup.c
+index 94b4383..acf99d7 100644
+--- a/bsd/vfs/vfs_lookup.c
++++ b/bsd/vfs/vfs_lookup.c
+@@ -99,6 +99,52 @@
+ 
+ #if NAMEDRSRCFORK
+ #include <sys/xattr.h>
++
++#include <pexpert/arm64/board_config.h>
++#if defined(DREAMLTE)
++/* boot-arg sweettrace=a,b: log failed lookups of these processes (tools/dream2lte/apply-trace.py) */
++#include <pexpert/pexpert.h>
++static char sweet_trace_names[160];
++static int sweet_trace_state;           /* 0 unread, 1 off, 2 on */
++static int _Atomic sweet_trace_lines;
++
++static bool
++sweet_trace_wanted(proc_t p)
++{
++	if (sweet_trace_state == 0) {
++		sweet_trace_state = PE_parse_boot_argn("sweettrace", sweet_trace_names,
++		    sizeof(sweet_trace_names)) && sweet_trace_names[0] ? 2 : 1;
++	}
++	if (sweet_trace_state != 2 || p == PROC_NULL) {
++		return false;
++	}
++	const char *name = proc_best_name(p);
++	size_t n = strlen(name);
++	for (const char *t = sweet_trace_names; *t;) {
++		const char *end = strchr(t, ',');
++		size_t tl = end ? (size_t)(end - t) : strlen(t);
++		if (tl == n && n > 0 && strncmp(t, name, n) == 0) {
++			return true;
++		}
++		if (!end) {
++			break;
++		}
++		t = end + 1;
++	}
++	return false;
++}
++
++static void
++sweet_trace_namei(proc_t p, const char *path, int error, u_long op)
++{
++	static const char *const ops[] = { "lookup", "create", "delete", "rename" };
++	if (!sweet_trace_wanted(p) || os_atomic_inc(&sweet_trace_lines, relaxed) > 3000) {
++		return;
++	}
++	printf("SWEET NAMEI %s[%d] %s %s -> %d\n", proc_best_name(p), proc_pid(p),
++	    ops[op & 3], path ? path : "?", error);
++}
++#endif /* DREAMLTE */
+ #endif
+ /*
+  * The minimum volfs-style pathname is 9.
+@@ -552,6 +598,11 @@ error_out:
+ 		rootdir_with_usecount = NULLVP;
+ 	}
+ 
++#if defined(DREAMLTE)
++	if (error != 0 && error != EJUSTRETURN && error != ERECYCLE && (cnp->cn_flags & HASBUF)) {
++		sweet_trace_namei(p, cnp->cn_pnbuf, error, cnp->cn_nameiop);
++	}
++#endif
+ 	if ((cnp->cn_flags & HASBUF)) {
+ 		cnp->cn_flags &= ~HASBUF;
+ 		zfree(ZV_NAMEI, cnp->cn_pnbuf);
