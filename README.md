@@ -12,7 +12,7 @@ This project ports Apple's open-source XNU kernel (xnu-8796, the iOS 16 generati
 | --- | --- |
 | Boot | Stock Samsung S-Boot → our loader in the BOOT partition → XNU. Recovery (TWRP), EFS and the bootloaders are not touched |
 | CPU | 4 Cortex-A53 cores (MPIDR 0x100–0x103), started through the PMU + PSCI. 4 KiB pages, GIC-400, 26 MHz timer |
-| Memory | 2 GiB, the whole upper bank at `0x880000000` (16 KiB kernel pages; tested on the S8+). The two low banks are not used yet |
+| Memory | 3210 MiB on the S8+: the whole upper bank at `0x880000000` plus 1162 MiB of the two low banks (`lowram=1`; 16 KiB kernel pages). The S8 gets the 2 GiB bank |
 | Storage | Own Exynos UFS driver. The iOS root is HFS+ in USERDATA (`sda24`), read/write |
 | iOS userland | iPhone X 16.7.16 root filesystem and shared cache; launchd, daemons, backboardd, SpringBoard |
 | Display | S-Boot framebuffer, 1440×2960 (DECON in command mode). CoreAnimation renders on the CPU |
@@ -24,7 +24,7 @@ This project ports Apple's open-source XNU kernel (xnu-8796, the iOS 16 generati
 
 ## Galaxy S8+ (SM-G955F, branch `dream2lte`)
 
-The same loader and kernel also boot the S8+ to SpringBoard, now with 2 GiB of RAM (the whole high bank; it was 512 MiB; the S8 gets the same bank but has not been tested with it). The loader recognizes the phone and passes `dream2=1`, which selects its touch controller (STM FTS8), log zone and battery capacity. The S8+ work also brings up the **Mali-G71 from XNU**: it raises the GPU rail through the APM firmware (ACPM), resets the GPU, powers its 20 cores, and runs GPU jobs in identity mode and through the GPU's own page tables. Mesa/panfrost on iOS is the next phase. Details, test boots and tools: [DREAM2LTE_PROGRESS.md](DREAM2LTE_PROGRESS.md).
+The same loader and kernel also boot the S8+ to SpringBoard, now with 3210 MiB of RAM (the whole high bank plus the low banks' free RAM; it was 512 MiB; the S8 gets the 2 GiB bank but has not been tested with it). The loader recognizes the phone and passes `dream2=1`, which selects its touch controller (STM FTS8), log zone and battery capacity. The S8+ work also brings up the **Mali-G71 from XNU**: it raises the GPU rail through the APM firmware (ACPM), resets the GPU, powers its 20 cores, and runs GPU jobs in identity mode and through the GPU's own page tables. Mesa/panfrost on iOS is the next phase. Details, test boots and tools: [DREAM2LTE_PROGRESS.md](DREAM2LTE_PROGRESS.md).
 
 ## Known bugs
 
@@ -46,7 +46,7 @@ The same loader and kernel also boot the S8+ to SpringBoard, now with 2 GiB of R
 - [x] RTC (date/time)
 - [ ] Battery stub or driver (MAX77865 fuel gauge)
 - [x] More RAM: 2 GiB (the whole upper bank)
-- [ ] The low RAM banks (~1.3–1.5 GiB more): needs a sparse-memory pmap
+- [x] The low RAM banks on the S8+: 1162 MiB more (`lowram=1`)
 - [ ] Vibration motor, backlight brightness
 - [ ] Wi-Fi (BCM4361): a large job
 
