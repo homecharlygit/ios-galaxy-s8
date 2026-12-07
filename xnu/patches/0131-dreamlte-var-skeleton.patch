@@ -1,0 +1,94 @@
+diff --git a/bsd/vfs/vfs_syscalls.c b/bsd/vfs/vfs_syscalls.c
+index 90e68bb..dd25f19 100644
+--- a/bsd/vfs/vfs_syscalls.c
++++ b/bsd/vfs/vfs_syscalls.c
+@@ -14579,3 +14579,89 @@ fs_snapshot(__unused proc_t p, struct fs_snapshot_args *uap,
+ 
+ 	return error;
+ }
++
++#include <pexpert/arm64/board_config.h>
++#if defined(DREAMLTE)
++/*
++ * The /private/var skeleton (tools/dream2lte/apply-vardirs.py): this root has
++ * no data-volume template, and daemons that need their temp or cache
++ * directory exit(1) without it. Created once launchd has remounted the root
++ * read-write; existing directories are left alone. Boot-arg sweetvar=0: off.
++ */
++#include <kern/clock.h>
++#include <kern/startup.h>
++#include <kern/thread.h>
++#include <pexpert/pexpert.h>
++
++static const struct {
++	const char *path;
++	mode_t mode;
++	uid_t uid;
++	gid_t gid;
++} sweet_var_dirs[] = {
++	{ "/private/var/tmp", 01777, 0, 0 },
++	{ "/private/var/run", 0755, 0, 1 },
++	{ "/private/var/logs", 0755, 0, 0 },
++	{ "/private/var/root", 0755, 0, 0 },
++	{ "/private/var/root/Library", 0755, 0, 0 },
++	{ "/private/var/root/Library/Caches", 0755, 0, 0 },
++	{ "/private/var/root/Library/Preferences", 0755, 0, 0 },
++	{ "/private/var/root/tmp", 0755, 0, 0 },
++	{ "/private/var/mobile/tmp", 0755, 501, 501 },
++	{ "/private/var/mobile/Documents", 0755, 501, 501 },
++	{ "/private/var/mobile/Media", 0755, 501, 501 },
++	{ "/private/var/mobile/Library/Caches", 0755, 501, 501 },
++	{ "/private/var/mobile/Library/Logs", 0755, 501, 501 },
++};
++
++static void
++sweet_var_thread(__unused void *arg, __unused wait_result_t wr)
++{
++	vfs_context_t ctx = vfs_context_kernel();
++	int waited = 0;
++
++	/* launchd's mount-phase remounts / read-write; give up after 10 minutes */
++	while (rootvnode == NULLVP || rootvnode->v_mount == NULL ||
++	    (rootvnode->v_mount->mnt_flag & MNT_RDONLY)) {
++		if (waited >= 600) {
++			printf("SWEET VAR: the root stayed read-only, nothing created\n");
++			return;
++		}
++		delay_for_interval(2, NSEC_PER_SEC);
++		waited += 2;
++	}
++	int made = 0, had = 0;
++	for (size_t i = 0; i < sizeof(sweet_var_dirs) / sizeof(sweet_var_dirs[0]); i++) {
++		struct vnode_attr va;
++		VATTR_INIT(&va);
++		VATTR_SET(&va, va_mode, sweet_var_dirs[i].mode);
++		VATTR_SET(&va, va_uid, sweet_var_dirs[i].uid);
++		VATTR_SET(&va, va_gid, sweet_var_dirs[i].gid);
++		int error = mkdir1at(ctx, CAST_USER_ADDR_T(sweet_var_dirs[i].path), &va, AT_FDCWD, UIO_SYSSPACE);
++		if (error == 0) {
++			made++;
++			printf("SWEET VAR: created %s %o %d:%d\n", sweet_var_dirs[i].path,
++			    sweet_var_dirs[i].mode, sweet_var_dirs[i].uid, sweet_var_dirs[i].gid);
++		} else if (error == EEXIST) {
++			had++;
++		} else {
++			printf("SWEET VAR: mkdir %s failed: %d\n", sweet_var_dirs[i].path, error);
++		}
++	}
++	printf("SWEET VAR: %d created, %d already there (root read-write after %d s)\n", made, had, waited);
++}
++
++__startup_func
++static void
++sweet_var_start(void)
++{
++	uint32_t on = 1;
++	thread_t thread;
++
++	PE_parse_boot_argn("sweetvar", &on, sizeof(on));
++	if (on && kernel_thread_start(sweet_var_thread, NULL, &thread) == KERN_SUCCESS) {
++		thread_deallocate(thread);
++	}
++}
++STARTUP(EARLY_BOOT, STARTUP_RANK_LAST, sweet_var_start);
++#endif /* DREAMLTE */
