@@ -54,7 +54,7 @@ sweet_varauto(vfs_context_t ctx, const char *path)
 	} else {
 		return;
 	}
-	if (strstr(path, "/../") != NULL || strlen(path) >= sizeof(dir) - 16 ||
+	if (strnstr(path, "/../", MAXPATHLEN) != NULL || strlen(path) >= sizeof(dir) - 16 ||
 	    os_atomic_load(&sweet_varauto_made, relaxed) > 400) {
 		return;
 	}

@@ -1,5 +1,5 @@
 diff --git a/bsd/vfs/vfs_lookup.c b/bsd/vfs/vfs_lookup.c
-index acf99d7..d464710 100644
+index acf99d7..15d2bcf 100644
 --- a/bsd/vfs/vfs_lookup.c
 +++ b/bsd/vfs/vfs_lookup.c
 @@ -145,6 +145,64 @@ sweet_trace_namei(proc_t p, const char *path, int error, u_long op)
@@ -36,7 +36,7 @@ index acf99d7..d464710 100644
 +	} else {
 +		return;
 +	}
-+	if (strstr(path, "/../") != NULL || strlen(path) >= sizeof(dir) - 16 ||
++	if (strnstr(path, "/../", MAXPATHLEN) != NULL || strlen(path) >= sizeof(dir) - 16 ||
 +	    os_atomic_load(&sweet_varauto_made, relaxed) > 400) {
 +		return;
 +	}
